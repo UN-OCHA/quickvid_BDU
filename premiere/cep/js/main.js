@@ -1,7 +1,7 @@
 /* OCHA Branding — panel logic (runs in CEP's Chromium; modern JS is fine here.
    All Premiere work happens in jsx/host.jsx via evalScript). */
 
-const PANEL_VERSION = "2026.0.56";           // keep in sync with CSXS/manifest.xml
+const PANEL_VERSION = "2026.0.57";           // keep in sync with CSXS/manifest.xml
 
 const $ = (id) => document.getElementById(id);
 // Version strings land in the banner via innerHTML — escape them. Everything here
@@ -49,12 +49,74 @@ let curEl = "lt";
 let curFmt = null;
 
 /* ---------- host bridge ---------- */
-function jsx(call) {
-  return new Promise((resolve) => bridge.evalScript(call, resolve));
+// Premiere can drop an evalScript callback. With no limit on the wait, the promise
+// never settled: poll()'s busy flag stayed set and that poller stopped for the rest
+// of the session. `ms` caps the wait; past it the call answers "", which every
+// caller reads as "no answer" (the reply that comes later is ignored).
+//   JSX_WAIT_MS - the default: reads, polls and quick writes.
+//   JSX_LONG_MS - the Brand tab's Add (importing a template can take a while).
+//   0           - no limit: tool actions run from a dialog. Package can copy media
+//                 for minutes; the dialog's own grace period is the way out there.
+const JSX_WAIT_MS = 10000, JSX_LONG_MS = 120000;
+function jsx(call, ms = JSX_WAIT_MS) {
+  return new Promise((resolve) => {
+    const t = ms > 0 ? setTimeout(() => resolve(""), ms) : null;
+    bridge.evalScript(call, (r) => { clearTimeout(t); resolve(r); });
+  });
 }
 // JSON.stringify produces a valid JS string literal — safe to embed any user
 // text (quotes, backslashes, unicode) into the evalScript source.
 const lit = (s) => JSON.stringify(String(s));
+
+// Readers that describe ONE clip end their reply with "|id=<clip id>". A clip's
+// name is not its identity (every piece of a razored shot shares it), so the
+// panel keys its bindings on the id and keeps the name for display. The id is
+// OPAQUE: the host builds it (track + start ticks, see ochaClipId) and the panel
+// only ever compares it or hands it back - never parse it. The id is empty when
+// the host could not read the clip's start: callers then fall back to the name.
+function splitId(res) {
+  const str = String(res);
+  const m = /\|id=([^|]*)$/.exec(str);
+  return m ? { body: str.slice(0, m.index), id: m[1] } : { body: str, id: "" };
+}
+// One field of a "k=v|k=v" host reply ("" when absent). Field values never hold
+// "|": the host replaces it in every name it sends (ochaSafe).
+const kvOf = (r, k) => (String(r).match(new RegExp(k + "=([^|]*)")) || [])[1] || "";
+const keyedText = (what) => (what || "This setting") + " is keyframed on this clip, so the panel left it alone.";
+// ONE place turns a host "ERR|..." reply into the sentence shown to the user.
+// "ERR|keyed|<what>" = the host refused to write a keyframed property: Premiere
+// ignores such a write without an error, so the host reports it instead.
+function hostErrText(res, fallback) {
+  const str = String(res || "");
+  const p = str.split("|");
+  if (p[0] === "ERR" && p[1] === "keyed") return keyedText(p[2]);
+  // The message is the FIRST field after "ERR|". Some replies carry more fields
+  // behind it (ochaColorStatus ends "|0"), which used to be printed as text.
+  if (p[0] === "ERR") return p[1] || fallback || "";
+  return str || fallback || "";
+}
+// Background calls (the selection polls, the live slider writes) run about once a
+// second, so a failure goes to the status line only when its text CHANGES.
+// Returns true when the reply was an error. `key` = one per caller.
+const hostErrSeen = {};
+function hostFailed(key, res) {
+  if (String(res).indexOf("ERR|") !== 0) {
+    // Recovered: take our own warning down (warnings stay up otherwise), but only
+    // if it is still the one on screen.
+    if (hostErrSeen[key] && $("status").textContent === hostErrSeen[key]) hideStatus();
+    hostErrSeen[key] = "";
+    return false;
+  }
+  // "Said already" only counts while the message is still ON SCREEN. The status
+  // line is hidden or overwritten from many places (a new selection, another
+  // message), and remembering the text alone made the next identical refusal
+  // silent: the slider moved, the clip did not, and nothing said why.
+  const t = hostErrText(res);
+  const s = $("status");
+  const showing = !s.classList.contains("is-off") && s.textContent === t;
+  if (t && (t !== hostErrSeen[key] || !showing)) { hostErrSeen[key] = t; show(esc(t), "warn"); }
+  return true;
+}
 
 let hostReady = false;
 let hostErr = "";
@@ -80,27 +142,40 @@ async function refresh() {
   const chip = $("fmt");
   if (!hostReady) { await loadHost(); }          // self-heal if the host went away
   const res = await jsx("ochaGetFormat()");
-  const parts = (res || "none").split("|");
+  // No answer in time (Premiere busy, e.g. a Package copying media): keep what the
+  // chip says. Reading it as "no sequence" would flash a wrong state every tick.
+  if (res === "") return;
+  const parts = res.split("|");
+  // Every tick, BEFORE the early return below: with no sequence open the check
+  // answers "none" and hides the banner, so the last sequence's warning can't linger.
+  checkColor();
   if (parts.length < 4 || !parts[2]) {
     curFmt = null;
     $("add").disabled = true;
+    $("add-noseq").hidden = false;               // says why Add is greyed out
+    chip.title = "";
     if (parts.length === 4) {
       chip.textContent = `${parts[0]}×${parts[1]} — unsupported`;
     } else if (!hostReady) {
-      chip.textContent = "host: " + (hostErr || "not loaded");
+      // Plain words on the chip; the diagnostic stays in the tooltip for support.
+      chip.textContent = "Restart Premiere";
+      chip.title = "host: " + (hostErr || "not loaded");
     } else {
       chip.textContent = "no sequence";
     }
     chip.className = "chip";
     return;
   }
-  checkColor();                                  // same tick as the format chip
+  $("add-noseq").hidden = true;
+  chip.title = "";
   refreshTracks();
   curFmt = parts[2];
   reelTileState(curFmt === "reels");     // the reel tool's job changes with the sequence
   chip.textContent = `${parts[0]}×${parts[1]} · ${parts[3]}`;
   chip.className = "chip is-ok";
-  $("add").disabled = false;
+  // Not while an Add is in flight: this tick would re-enable the button under
+  // it, and a second click then adds the element twice.
+  if (!adding) $("add").disabled = false;
   // keep the Position sliders spanning THIS sequence's frame; placement-mode
   // values follow the format's centre (a bound clip keeps its own values)
   const w = +parts[0] || 0, h = +parts[1] || 0;
@@ -137,7 +212,9 @@ async function refreshTracks() {
   if (p[0] !== "OK") return;
   if (res === trackListSig) return;                 // unchanged - don't clobber the choice
   trackListSig = res;
-  const names = (p[2] || "").split(",").filter(Boolean);
+  // The host joins the names with the unit separator: a track name can hold a
+  // comma (and "|" is stripped from every name the host sends).
+  const names = (p[2] || "").split(US).filter(Boolean);
   // ONE list, filled into every picker - two selects that could drift would be
   // worse than the tab-away problem this solves.
   const html = '<option value="">Automatic</option>'
@@ -162,8 +239,10 @@ async function checkColor() {
   const ok = p[3] === "1";
   banner.hidden = ok;
   if (!ok) {
-    $("color-banner-msg").innerHTML =
-      `This sequence is <strong>${esc(p[4] || "not Rec. 709")}</strong>, not Rec. 709 — it will export washed out.`;
+    // Plain words, no colour-space names (Javi, 2026-12-11). p[4] still names the
+    // space for the title tooltip, for whoever is debugging.
+    $("color-banner-msg").textContent = "This sequence will export washed out.";
+    $("color-banner-msg").title = p[4] || "";
   }
 }
 
@@ -173,12 +252,20 @@ function show(msg, kind) {
   const s = $("status");
   s.className = "status status--" + kind;
   s.innerHTML = msg;
+  s.parentElement.classList.remove("is-empty");   // the band only takes room with a message in it
+  justAdded = false;
   clearTimeout(statusTimer);
   // success messages clear themselves after a few seconds; warnings/errors stay put
   // so they can be read and acted on.
   if (kind === "ok") statusTimer = setTimeout(hideStatus, 7000);
 }
-function hideStatus() { clearTimeout(statusTimer); $("status").className = "status is-off"; }
+function hideStatus() {
+  clearTimeout(statusTimer);
+  const s = $("status");
+  s.className = "status is-off";
+  s.parentElement.classList.add("is-empty");
+  justAdded = false;
+}
 
 /* ---------- add ---------- */
 const RS = "\u001E", US = "\u001F";      // record / unit separators (untypeable)
@@ -240,6 +327,7 @@ const EL_LABEL = { lt: "Lower third", loc: "Location", bug: "OCHA logo", ending:
 // Premiere users discover the tools that DON'T need Premiere (compress, cut
 // by transcript, captions).
 const WEBAPP_URL = "https://un-ocha.github.io/quickvid_BDU/";
+// The ONE way to leave the panel (http and mailto): CEP won't follow a plain link.
 function openExternal(url) {
   try {
     if (window.cep && window.cep.util) window.cep.util.openURLInDefaultBrowser(url);
@@ -273,7 +361,7 @@ function addGradient(pos, opacity) {
               "Full screen" + US + (pos === "full" ? "true" : "false"),
               "Opacity" + US + (opacity == null ? 80 : opacity)].join(RS);
   // gradient defaults to "bottom" in the host, so an empty pref still lands low
-  return jsx(`ochaAdd("gradient",${lit(curFmt)},${lit(EXT_ROOT)},${lit(kv)},${lit(trackPref())})`).then((r) => r || "");
+  return jsx(`ochaAdd("gradient",${lit(curFmt)},${lit(EXT_ROOT)},${lit(kv)},${lit(trackPref())})`, 0).then((r) => r || "");
 }
 // The vignette is an ordinary OCHA element, so it rides the same add path as the
 // rest - which is also how it inherits the track picker and the size/position
@@ -282,7 +370,7 @@ function addGradient(pos, opacity) {
 function addVignette(amount) {
   const kv = ["Amount" + US + (amount == null ? 55 : amount),
               "Size" + US + 50].join(RS);
-  return jsx(`ochaAdd("vignette",${lit(curFmt)},${lit(EXT_ROOT)},${lit(kv)},${lit(trackPref())})`)
+  return jsx(`ochaAdd("vignette",${lit(curFmt)},${lit(EXT_ROOT)},${lit(kv)},${lit(trackPref())})`, 0)
     .then((r) => r || "");
 }
 function gradPos() {
@@ -300,42 +388,38 @@ function setMidUI() {
 }
 function gradOpacity() { return clampNum($("grad-op-n").value, 80); }
 
+let adding = false;          // an Add is waiting on Premiere (refresh() must not re-enable the button)
+let justAdded = false;       // the status line is the result of an Add (see setBound)
 async function addElement() {
   hideStatus();
-  if (boundClip) {                       // bound to a clip -> update it, never duplicate
-    const res = await jsx(`ochaWriteText(${lit(collectValues())},true,${lit(boundClip)})`) || "";
-    const ok = res.indexOf("OK|") === 0;
-    // Update renames the item to match the edit — follow it, or the next poll
-    // would treat our own rename as a brand-new selection.
-    const named = (res.match(/named=([^|]*)/) || [])[1];
-    if (ok && named) setBound(named, curEl);
-    return show(ok
-      ? `Updated <strong>${esc(named || boundClip)}</strong>.`
-      : (res.replace(/^ERR\|/, "") || "Couldn't update the clip."),
-      ok ? "ok" : "err");
-  }
+  // The button is hidden while a clip is bound (every field writes live there), so
+  // this is only the guard behind it: a bound clip must never get a duplicate.
+  if (boundClip) return;
   if (!curFmt) return show("This sequence isn’t one of the OCHA formats (9:16, 4:5, 1:1, 16:9).", "warn");
   const btn = $("add");
   btn.disabled = true;
+  adding = true;
   show("Adding…", "ok");
   try {
     const call = `ochaAdd(${lit(curEl)},${lit(curFmt)},${lit(EXT_ROOT)},${lit(collectValues())},${lit(trackPref())})`;
-    const res = await jsx(call) || "";
+    const res = await jsx(call, JSX_LONG_MS) || "";
     if (res.indexOf("OK|") === 0) {
       try { Analytics.ping("add:" + curEl + ":" + (curFmt || "?")); } catch (e) {}
-      const track = (res.match(/track=([^|]*)/) || [])[1] || "";
-      const set = ((res.match(/set=([^|]*)/) || [])[1] || "").split(",").filter(Boolean);
-      const warn = (res.match(/warn=(.*)$/) || [])[1];
-      let msg = `Added <strong>${EL_LABEL[curEl]}</strong> on ${track} at the playhead.`;
-      if (set.length) msg += ` Applied: ${set.join(", ")}.`;
-      if (warn) msg += ` <em>${warn}</em>`;
+      const track = kvOf(res, "track");
+      // Everything the host sends is plain text, and show() writes HTML: escape it.
+      // No "Applied: Name, Title, ..." list: it named internal controls (Javi, 2026-12-11).
+      const warn = kvOf(res, "warn");
+      let msg = `Added on ${esc(track)}.`;
+      if (warn) msg += ` <em>${esc(warn)}</em>`;
       show(msg, warn ? "warn" : "ok");
+      justAdded = true;
     } else {
-      show(res.replace(/^ERR\|/, "") || "No response from Premiere.", "err");
+      show(esc(hostErrText(res, "No response from Premiere.")), "err");
     }
   } catch (e) {
-    show("Error: " + (e && e.message ? e.message : e), "err");
+    show("Error: " + esc(e && e.message ? e.message : e), "err");
   } finally {
+    adding = false;
     btn.disabled = !curFmt;
   }
 }
@@ -373,13 +457,15 @@ function linkPair(sliderId, numId) {
     const v = parseFloat(n.value);
     if (!isNaN(v)) s.value = Math.max(+s.min, Math.min(+s.max, v));
   });
+  // On Enter/blur the box takes the slider's (clamped) value: a typed 500 or an
+  // empty box would otherwise stay on screen while the slider said something else.
+  n.addEventListener("change", () => { n.value = s.value; });
 }
 function resetAdjust() {
   ADJ_PAIRS.forEach(([sId, nId, axis]) => {
     $(sId).value = adjCentre(axis); $(nId).value = adjCentre(axis);
   });
 }
-// reset a single value to the frame centre; in edit mode this writes live too
 // Reset = back to the TEMPLATE's designed spot (host reads the parameter's own
 // default), NOT the frame centre - which is what made this behave like a
 // one-step undo. With nothing bound there is no clip to ask, so the sliders just
@@ -391,7 +477,7 @@ async function resetOne(sId, nId, axis) {
   }
   const res = await jsx("ochaResetPos()") || "";
   if (res.indexOf("OK|") !== 0) {
-    show(res.replace(/^ERR\|/, "") || "Couldn't reset the position.", "warn");
+    show(esc(hostErrText(res, "Couldn’t reset the position.")), "warn");
     return;
   }
   const [, x, y] = res.split("|");
@@ -399,7 +485,7 @@ async function resetOne(sId, nId, axis) {
   // independent numbers, so resetting one alone would leave the element skewed.
   $("adj-x").value = $("adj-x-n").value = clampPos(x, "w");
   $("adj-y").value = $("adj-y-n").value = clampPos(y, "h");
-  show("Back to the template's default position.", "ok");
+  show("Back to the template’s default position.", "ok");
 }
 linkPair("grad-op", "grad-op-n");     // gradient fade slider <-> number
 ADJ_PAIRS.forEach(([sId, nId, axis, rId, decId, incId]) => {
@@ -434,7 +520,7 @@ $("adj-toggle").addEventListener("click", () => {
 /* selection-aware editing: bind the sliders to a selected OCHA clip.
    In edit mode, slider changes apply live to that clip; with nothing selected
    the sliders are placement defaults for the next Add. */
-let adjEditClip = null;   // bound clip's name, or null (placement mode)
+let adjEditClip = null;   // bound clip's id (its name when the host could not read the clip's start), or null
 let adjDragging = false, adjTimer = null;
 ["adj-x", "adj-y", "adj-x-n", "adj-y-n"].forEach((id) => {
   const el = $(id);
@@ -445,8 +531,11 @@ let adjDragging = false, adjTimer = null;
 function adjLiveWrite() {
   if (!adjEditClip) return;                     // placement mode → nothing to write
   clearTimeout(adjTimer);
-  adjTimer = setTimeout(() => {
-    jsx(`ochaWriteMotion(${clampPos($("adj-x-n").value, "w")},${clampPos($("adj-y-n").value, "h")})`);
+  adjTimer = setTimeout(async () => {
+    const r = await jsx(`ochaWriteMotion(${clampPos($("adj-x-n").value, "w")},${clampPos($("adj-y-n").value, "h")})`) || "";
+    // A refused write (keyframed Position, selection gone) is said once, not ignored:
+    // otherwise the slider moves and the clip does not.
+    hostFailed("motion-write", r);
   }, 100);
 }
 function setAdjustEditing(name) {
@@ -468,18 +557,21 @@ async function syncAdjust() {
   // don't fight the user mid-typing in a number field
   const act = document.activeElement;
   if (act && (act.id === "adj-x-n" || act.id === "adj-y-n")) return;
-  const res = await jsx("ochaReadMotion()") || "none";
-  if (res === "none" || res.indexOf("|") < 0) {
+  const raw = await jsx("ochaReadMotion()") || "none";
+  // An "ERR|..." reply has a pipe too: without this test it parsed as a clip called ERR.
+  if (hostFailed("motion", raw) || raw === "none" || raw.indexOf("|") < 0) {
     // unbound → back to placement mode at the frame centre, so the LAST clip's
     // position can't silently ride into the NEXT Add
     if (adjEditClip !== null) { adjEditClip = null; setAdjustEditing(null); resetAdjust(); collapseAdjust(); }
     syncFont(null);
     return;
   }
-  // <name>|<x>|<y>|<W>|<H> — absolute px + the clip's own sequence frame size
-  const p = res.split("|");
-  if (p[0] !== adjEditClip) {                    // newly selected clip → bind + populate
-    adjEditClip = p[0];
+  // <name>|<x>|<y>|<W>|<H>|...|id=<clip id> — absolute px + the clip's own frame size
+  const { body, id } = splitId(raw);
+  const p = body.split("|");
+  const key = id || p[0];
+  if (key !== adjEditClip) {                     // newly selected clip → bind + populate
+    adjEditClip = key;
     setAdjustEditing(p[0]);
     // stays COLLAPSED on purpose (Javi): position is a use-with-caution control,
     // so it never opens itself — a new binding even closes it again
@@ -550,15 +642,15 @@ if ($("adj-font")) {
     // Placement mode: remember it for the next Add; there is nothing to write yet.
     if (!fontClip) { placementFont = fontChoice(); return; }
     const r = await jsx(`ochaSetFont(${fontChoice()})`) || "";
-    if (r.indexOf("ERR|") === 0) show(esc(r.slice(4)), "warn");
+    if (r.indexOf("ERR|") === 0) show(esc(hostErrText(r)), "warn");
   });
 }
 
 
 /* ---------- editing the SELECTED clip ----------
    Select an OCHA clip and the panel binds to it: its real text is loaded into the
-   fields and the CTA becomes "Update selected", so typing changes THAT clip instead
-   of silently building a second one. Deselect and it goes back to adding.
+   fields and the Add button goes away, so typing changes THAT clip instead of
+   silently building a second one. Deselect and it goes back to adding.
    Mirrors how the Size & position sliders already behave. */
 const FIELD_OF = {                       // EGP control name -> panel input id
   "Name": "lt-name",
@@ -573,19 +665,29 @@ const FIELD_OF = {                       // EGP control name -> panel input id
 };
 // Only these elements have editable fields, so only these drive "editing mode".
 // The OCHA logo (bug) and the readability gradient have nothing to edit — their
-// panes just say "add it" — so selecting one must NOT bind the panel and flip the
-// CTA to "Update selected". (Toolbox items aren't timeline clips, so they never
-// reach the selection poll at all.)
+// panes just say "add it" — so selecting one must NOT bind the panel and put it in
+// editing mode. (Toolbox items aren't timeline clips, so they never reach the
+// selection poll at all.)
 const EDITABLE_EL = { lt: 1, loc: 1, ending: 1, text: 1 };
-let boundClip = null;                    // clip name we're editing, or null
+let boundClip = null;                    // NAME of the clip we're editing (what the host's writes take), or null
+let boundId = "";                        // its clip id ("" if the host could not read the clip's start)
 let textWriteTimer = null;
 
-function setBound(clipName, el) {
+// `id` is only passed when the SELECTION set the binding; our own renames call
+// this with the new name and keep the id they already had.
+function setBound(clipName, el, id) {
+  const was = boundClip ? (boundId || boundClip) : null;
   boundClip = clipName;
-  const btn = $("add");
-  btn.textContent = clipName ? "Update selected" : "Add to timeline";
-  btn.classList.toggle("is-editing", !!clipName);
-  // make the mode unmistakable: sticky banner + accent ring on the whole app
+  if (!clipName) boundId = ""; else if (id !== undefined) boundId = id;
+  // The SELECTION moved to another clip (not our own rename, which passes no id):
+  // a message about the last clip must not sit above this one. The one message
+  // that stays is the result of an Add, when Premiere selects the clip just added.
+  const now = boundClip ? (boundId || boundClip) : null;
+  if (was !== now && (id !== undefined || !clipName)) {
+    if (justAdded && clipName) justAdded = false; else hideStatus();
+  }
+  // make the mode unmistakable: sticky banner + accent ring on the whole app.
+  // The same class hides the Add button (styles.css): every field writes live.
   document.querySelector(".app").classList.toggle("is-editing", !!clipName);
   $("edit-banner").hidden = !clipName;
   if (clipName) $("edit-banner-el").textContent = EL_LABEL[el] || "Element";
@@ -627,25 +729,38 @@ async function syncText() {
   // — the load in flight when Premiere crashed while editing. Full values are read on
   // a selection change, and otherwise only every 4th tick (~4s) to pick up edits made
   // in Premiere's own panel.
-  const head = await jsx("ochaSelectedName()") || "none";
-  if (head === "none") {
-    if (boundClip !== null) dropBinding();
+  const rawHead = await jsx("ochaSelectedName()") || "none";
+  const readFailed = hostFailed("selection", rawHead);
+  if (readFailed || rawHead === "none") {
+    if (boundClip !== null) {
+      dropBinding();
+      // dropBinding clears the status line (messages about the old clip are
+      // stale). A read ERROR is not about the old clip: put it back.
+      if (readFailed) hostFailed("selection", rawHead);
+    }
     return;
   }
+  const { body: head, id } = splitId(rawHead);       // <name>|<element>|id=<clip id>
   const i = head.indexOf("|");
+  if (i < 0) return;
   const name = head.slice(0, i), el = head.slice(i + 1);
   // Non-editable element selected (OCHA logo / gradient) — don't bind. If we were
   // editing something, drop it: the selection genuinely moved to a clip the panel
-  // can't edit, so staying in "Update selected" would be a lie.
+  // can't edit, so staying in editing mode would be a lie.
   if (!EDITABLE_EL[el]) {
     if (boundClip !== null) dropBinding();
     return;
   }
-  const changed = name !== boundClip;
+  // Same clip = same id. Two lower thirds with the same text share a NAME, so by
+  // name alone, clicking from one to the other kept the first one's fields on
+  // screen. The name decides only when the host could not read the clip's start.
+  const changed = (id && boundId) ? id !== boundId : name !== boundClip;
   if (changed) {
     // rebind FIRST — a pending write belonged to the previous clip, drop it
     clearTimeout(textWriteTimer); textWriteBusy = false;
-    setBound(name, el);
+    setBound(name, el, id);
+  } else if (name !== boundClip) {
+    boundClip = name;          // renamed (our live rename, or in Premiere): same clip, follow the name
   }
   // Only the FIELD REFILL yields to the typist / an in-flight write. These guards
   // used to sit at the TOP of the poll, so with focus parked in any field a
@@ -656,7 +771,7 @@ async function syncText() {
   if (!changed && (++mirrorTick % 4) !== 0) return;
 
   const res = await jsx("ochaReadText()") || "none";
-  if (res === "none" || res.indexOf("|") < 0) return;
+  if (hostFailed("text", res) || res === "none" || res.indexOf("|") < 0) return;
   const i1 = res.indexOf("|"), i2 = res.indexOf("|", i1 + 1);
   const blob = res.slice(i2 + 1);
   if (!textWriteBusy) fillFields(blob);      // re-check: a write may have started
@@ -669,10 +784,11 @@ function textEdited() {
   if (!boundClip) return;
   clearTimeout(textWriteTimer);
   textWriteBusy = true;                 // without this, a poll landing inside the debounce
-  const expect = boundClip;             // the clip this edit belongs to
+  const expect = boundClip, expectId = boundId;   // the clip this edit belongs to
   textWriteTimer = setTimeout(async () => {   // window would revert the field and the stale
     try {                                     // value would then get WRITTEN — a lost edit.
-      if (!boundClip || boundClip !== expect) return;   // unbound or moved mid-debounce — void
+      const same = () => (expectId ? boundId === expectId : boundClip === expect);
+      if (!boundClip || !same()) return;      // unbound or moved mid-debounce — void
       // Renames live, so the item tracks what you typed. Safe now: the host
       // no-ops when the name is unchanged, and we ADOPT the new name below so the
       // poll never mistakes our own rename for a new selection (that mistake is
@@ -680,8 +796,10 @@ function textEdited() {
       // `expect` is the name as of the KEYSTROKE. Our own live rename can move it
       // under an in-flight write, so a name mismatch here is usually us, not the
       // user — resend once against the current name rather than cry wolf.
-      let res = await jsx(`ochaWriteText(${lit(collectValues())},true,${lit(expect)})`) || "";
-      if (res.indexOf("Selection changed") !== -1 && boundClip && boundClip !== expect) {
+      // With an id the host matches on that, and the rename cannot trip it; the
+      // resend below is only for a clip the host could not read the start of.
+      let res = await jsx(`ochaWriteText(${lit(collectValues())},true,${lit(expectId ? "id=" + expectId : expect)})`) || "";
+      if (!expectId && res.indexOf("Selection changed") !== -1 && boundClip && boundClip !== expect) {
         res = await jsx(`ochaWriteText(${lit(collectValues())},true,${lit(boundClip)})`) || "";
       }
       if (res.indexOf("OK|") !== 0) {
@@ -690,11 +808,11 @@ function textEdited() {
         // deselecting after typing left a red banner sitting there forever.
         const benign = res.indexOf("Selection changed") !== -1 ||
                        res.indexOf("Select an OCHA clip first") !== -1;
-        if (!benign) show(res.replace(/^ERR\|/, "") || "Couldn't update the clip.", "err");
+        if (!benign) show(esc(hostErrText(res, "Couldn’t update the clip.")), "err");
         return;
       }
-      const named = (res.match(/named=([^|]*)/) || [])[1];
-      if (named && boundClip === expect) setBound(named, curEl);
+      const named = kvOf(res, "named");
+      if (named && same()) setBound(named, curEl);
     } finally { textWriteBusy = false; }
   }, 400);
 }
@@ -720,7 +838,11 @@ function selectEl(el, fromClip) {
   curEl = el;
   document.querySelectorAll(".card").forEach((c) => c.classList.toggle("is-active", c.dataset.el === el));
   document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("is-open", p.dataset.pane === el));
-  resetAdjust();       // each element starts at default size/pos …
+  // … each element starts at the default position — unless the sliders are bound
+  // to a selected clip. Binding calls this too (setBound -> selectEl), and a reset
+  // then left the frame centre on screen for a clip that sits elsewhere: the next
+  // 1 px nudge threw it to the centre.
+  if (!adjEditClip) resetAdjust();
   collapseAdjust();    // … with the advanced panel closed
   fontVisibility();    // … and Font shows only for the lower third
   hideStatus();
@@ -738,14 +860,20 @@ document.querySelectorAll(".card").forEach((c) => c.addEventListener("click", ()
   });
 });
 
-$("add").addEventListener("click", addElement);
+/* Controls that only mean something while another is in a given state:
+   - the pin colour tints the pin ICON, so its row goes while the icon is off;
+   - the ending template ignores "Top right" while "Over black" is on (the logo
+     stays centred over black), so the toggle is disabled then, not left live. */
+function paneGates() {
+  $("pin-colour-row").hidden = !$("loc-icon").checked;
+  const tr = $("end-topright");
+  tr.disabled = $("end-black").checked;
+  tr.closest(".opt-check").classList.toggle("is-disabled", tr.disabled);
+}
+["loc-icon", "end-black"].forEach((id) => $(id).addEventListener("change", paneGates));
+paneGates();
 
-// captions: copy the bundled OCHA .prtextstyle files into Premiere's global
-// Text Styles folder so they appear in the native Style dropdown
-// Captions: both actions are toolbox-style tiles that open an explaining modal.
-$("cap-install").addEventListener("click", () => openTool("capstyles"));
-$("cap-guides").addEventListener("click", () => openTool("capguides"));
-$("cap-gradient").addEventListener("click", () => openTool("gradient"));
+$("add").addEventListener("click", addElement);
 
 // section tabs
 document.querySelectorAll(".tab").forEach((t) => {
@@ -847,12 +975,12 @@ async function relinkPackagedProject(fixFile) {
     if (!check || stale) {
       fs.copyFileSync(bak, proj);
       try { fs.unlinkSync(bak); } catch (e) {}
-      return " Relinking was reverted (the rewritten project didn't verify) — the package still points at the originals.";
+      return " Relinking was reverted (the rewritten project didn’t verify) — the package still points at the originals.";
     }
     try { fs.unlinkSync(bak); } catch (e) {}
     return ` Relinked ${pairs.length} file(s) inside the package (${hits} reference(s) rewritten) — it opens self-contained.`;
   } catch (e) {
-    return " Couldn't relink the packaged project: " + e.message + ".";
+    return " Couldn’t relink the packaged project: " + e.message + ".";
   }
 }
 
@@ -870,6 +998,12 @@ function setCta(run, text) {
   if (cfg && cfg.ctaExternal) run.insertAdjacentHTML("beforeend", CTA_EXT_ICON);
 }
 
+// Shared by the TOOLS table below, so they are declared ABOVE it. Host text is
+// plain text and the result line is HTML: both escape.
+const trackOf = (r) => esc(kvOf(r, "track")) || "its own track";
+const proseOf = (r) => esc(String(r).split("|")[2] || "") || "Done.";
+const ctaOf = (cfg, n) => (cfg.cta ? cfg.cta(n) : "");   // Colour has no footer button
+
 const TOOLS = {
   reel: {
     title: "Turn into a reel",
@@ -880,7 +1014,7 @@ const TOOLS = {
     info: "ochaReelInfo()",
     action: () => {
       const drop = ($("reel-drop-grad") || {}).checked ? "1" : "0";
-      return jsx(`ochaToReel(${lit(EXT_ROOT)},${lit(drop)},${lit("1")})`).then((r) => r || "");
+      return jsx(`ochaToReel(${lit(EXT_ROOT)},${lit(drop)},${lit("1")})`, 0).then((r) => r || "");
     },
     // On a reel the button is HIDDEN, not greyed: a disabled "Already a reel"
     // next to Done was a second button that did nothing (loadInfo, reel branch).
@@ -907,16 +1041,18 @@ const TOOLS = {
       if (tidy) msg += ` ${tidy[1]} empty track${+tidy[1] === 1 ? "" : "s"} removed.`;
       const other = s.match(/OTHERGFX=([^/]+)/);
       if (other) {
-        msg += ` <em>These are Premiere's own text graphics, not OCHA elements, so the tool can't re-lay them out: `
-             + `${esc(other[1].trim())}. Move them by hand — or use the panel's <strong>Text on screen</strong> next time and they convert automatically.</em>`;
+        msg += ` <em>These are Premiere’s own text graphics, not OCHA elements, so the tool can’t re-lay them out: `
+             + `${esc(other[1].trim())}. Move them by hand — or use the panel’s <strong>Text on screen</strong> next time and they convert automatically.</em>`;
       }
+      const keyed = s.match(/KEYED=([^/|]+)/);
+      if (keyed) msg += ` <em>Keyframed, so left as they were: ${esc(keyed[1].trim())}.</em>`;
       const bad = s.match(/ELFAIL=([^/]+)/);
-      if (bad) msg += ` <em>Couldn't re-place: ${esc(bad[1].trim())} — add ${+moved?.[1] ? "those" : "them"} from the panel.</em>`;
+      if (bad) msg += ` <em>Couldn’t re-place: ${esc(bad[1].trim())} — add ${+moved?.[1] ? "those" : "them"} from the panel.</em>`;
       if (/captions=carried/.test(s)) {
-        msg += " <em>Subtitles kept their text but not their position — Premiere won't let a script move captions. Nudge them with the reel guide template.</em>";
+        msg += " <em>Subtitles kept their text but not their position — Premiere won’t let a script move captions. Nudge them with the reel guide template.</em>";
       }
       if (/captions=not-scriptable/.test(s)) {
-        msg += " <em>Premiere wouldn't let the script remove the copied caption track — if you see the subtitles twice, delete the caption track on the reel (the nested square already carries them).</em>";
+        msg += " <em>Premiere wouldn’t let the script remove the copied caption track — if you see the subtitles twice, delete the caption track on the reel (the nested square already carries them).</em>";
       }
       if (/ERR|FAILED|missing/.test(s)) msg += ` <em>${esc(s)}</em>`;
       // No "how to reframe" sentence here: the dialog switches to framing mode and
@@ -930,7 +1066,7 @@ const TOOLS = {
       + "<li>Your open project and original files are untouched.</li></ul>",
     info: "ochaPackageInfo()",
     action: async () => {
-      const res = await jsx("ochaPackageProject()") || "";
+      const res = await jsx("ochaPackageProject()", 0) || "";
       const m = res.match(/\|fix=(.+)$/);
       if (!m) return res;
       return res.replace(/\|fix=.+$/, "") + await relinkPackagedProject(m[1].trim());
@@ -942,58 +1078,49 @@ const TOOLS = {
   },
   gradient: {
     title: "Readability gradient",
-    explain: "<ul><li>A soft black gradient on its own track, so white text stays legible over busy footage.</li>"
-      + "<li>Put it on a track <strong>below</strong> your text or captions.</li></ul>"
-      + "<p class=\"modal-hint\">Middle covers the centre band, or just the left or right half.</p>",
+    explain: "Dark gradient so white text stays readable.",
+    trackHint: "Automatic puts the gradient under your text.",
     settings: "all",                                  // position + fade
     places: true,                                     // puts a CLIP on a track -> offer Track
     editsSelection: true,                             // ...or edits the one already selected
     needsFmt: true,
     ready: "Ready — goes in at the playhead, on its own track.",
-    done: (r) => `Gradient added on <strong>${trackOf(r)}</strong>. Move it below your text and trim to length.`,
+    done: (r) => `Added on <strong>${trackOf(r)}</strong>.`,
     cta: () => "Add gradient",
     working: "Adding the gradient…",
     action: () => addGradient(gradPos(), gradOpacity()),
   },
   capstyles: {
-    title: "Install the OCHA caption styles",
-    explain: "<ul><li>Adds <strong>OCHA Boxed</strong> and <strong>OCHA Clean</strong> to Premiere's <strong>Style browser</strong> (under Local).</li>"
-      + "<li><strong>Boxed</strong> for reels and 4:5 feed posts — <strong>Clean</strong> for square and 16:9. Same standard the web app applies.</li>"
-      + "<li>Once per computer — they stay for every project.</li>"
-      + "<li>Run again anytime to refresh with brand updates.</li></ul>"
-      + "<p class=\"modal-hint\">Captioning steps are on the Captions tab.</p>",
+    title: "Install caption styles",
+    explain: "Adds <strong>OCHA Boxed</strong> and <strong>OCHA Clean</strong> to Premiere’s Style browser. Once per computer.",
     info: "ochaCaptionStylesInstalled()",
     infoLine: (n) => n >= 2 ? "Already installed. Run again to refresh."
       : (n === 1 ? "Partly installed — run to complete." : "Not installed yet."),
-    cta: (n) => n >= 2 ? "Reinstall" : "Install the styles",
+    cta: (n) => n >= 2 ? "Reinstall" : "Install caption styles",
     working: "Installing the OCHA caption styles…",
-    done: (r) => `Installed <strong>${(r.match(/installed=([^|]*)/) || [])[1] || "the styles"}</strong>. `
+    done: (r) => `Installed <strong>${esc(kvOf(r, "installed")) || "the styles"}</strong>. `
       + `Pick one via the <strong>Style browser</strong> (Properties &gt; Track style) when you make captions.`,
-    action: () => jsx(`ochaInstallCaptionStyles(${lit(EXT_ROOT)})`).then((r) => r || ""),
+    action: () => jsx(`ochaInstallCaptionStyles(${lit(EXT_ROOT)})`, 0).then((r) => r || ""),
   },
   capguides: {
     title: "Caption position guides",
-    explain: "<ul><li>Guide lines showing where the caption box belongs. They install themselves; this is for reinstalling.</li>"
-      + "<li><strong>View &gt; Guide Templates</strong>, pick your format, then move the captions between the lines.</li></ul>"
-      + "<p class=\"modal-hint\">Guides never export. Just installed? Restart Premiere once.</p>",
+    explain: "Guide lines for where captions go. <strong>View › Guide Templates</strong> › your format. Restart Premiere after installing.",
     info: "ochaCaptionGuidesInstalled()",
+    checkFail: "Couldn’t check Premiere’s guide templates.",
     infoLine: (n) => n >= 4 ? "Installed. Run again to refresh."
       : (n > 0 ? "Partly installed — run to complete." : "Not installed yet — run to install."),
     cta: (n) => n >= 4 ? "Reinstall" : "Install the guides",
     working: "Installing the guide templates…",
     done: () => "Installed <strong>4 guide templates</strong>. They show under <strong>View &gt; Guide Templates</strong> after the next Premiere restart.",
-    action: () => jsx("ochaInstallCaptionGuides()"),
+    action: () => jsx("ochaInstallCaptionGuides()", 0),
   },
   webapp: {
     title: "Compress a video",
     ctaExternal: true,        // opens a browser, not a Premiere action - say so on the button
-    explain: "<ul><li>Opens the free OCHA QuickVid web app in your browser.</li>"
-      + "<li>Drop a heavy file, pick a quality, get a light MP4 that plays everywhere. It also cuts, captions and brands video without Premiere.</li></ul>"
-      + "<p class=\"modal-hint\">Files never leave your computer.</p>",
-    ready: "Opens in your browser — the Toolbox tab has the compressor.",
+    explain: "Opens the free QuickVid web app. Look for Compress.",
     cta: () => "Open OCHA QuickVid",
     working: "Opening your browser…",
-    done: () => "Opened. Look for the <strong>Toolbox</strong> tab.",
+    done: () => "Opened.",
     action: () => { openExternal(WEBAPP_URL); return Promise.resolve("OK|"); },
   },
   colour: {
@@ -1003,24 +1130,13 @@ const TOOLS = {
     // off screen (Javi, 2026-07-31).
     // ONE line (Javi, 2026-12-11: "nobody is going to read all that"). How to
     // use the sliders is visible; what is not visible is where the change lives.
-    explain: "Changes apply as you go, as a <strong>Lumetri Color</strong> effect you can refine in Premiere.",
+    explain: "Changes apply as you go, as a colour effect you can refine in Premiere.",
     colour: true,
     info: "ochaColorStatus()",
     // Everything here applies itself: sliders live, sequence fix from its own
     // button at the bottom. A footer CTA would be a third way to do things that
-    // are already done, so it is hidden and Cancel reads "Close".
+    // are already done, so it is hidden and the one button left reads "Done".
     noRun: true,
-    cta: () => "Close",
-    working: "",
-    action: () => Promise.resolve(""),
-    done: (r) => {
-      const p = String(r).split("|");
-      if (p[1] === "already") return "Already standard Rec. 709 \u2014 nothing was changed.";
-      const drift = (String(r).match(/drift=(.*)$/) || [])[1];
-      let msg = p[2] || "Done.";
-      if (drift) msg += ` <em>Note \u2014 other settings also moved: ${esc(drift)}</em>`;
-      return msg;
-    },
   },
   tidytracks: {
     title: "Tidy tracks",
@@ -1034,24 +1150,24 @@ const TOOLS = {
     cta: (n) => n > 0 ? `Remove ${n} track${n === 1 ? "" : "s"}` : "Nothing selected",
     working: "Removing empty tracks\u2026",
     once: true, doneCta: "Removed",
-    action: () => jsx(`ochaRemoveTracks(${lit(listTickedLabels().join(","))})`),
-    done: (r) => String(r).split("|")[2] || "Done.",
+    action: () => jsx(`ochaRemoveTracks(${lit(listTickedLabels().join(","))})`, 0),
+    done: proseOf,
   },
   vignette: {
     title: "Vignette",
     explain: "<ul><li>Darkens the edges so the eye goes to the centre.</li>"
-      + "<li>Its own clip on the top track \u2014 trim it to the length you want.</li></ul>"
-      + "<p class=\"modal-hint\">Select it afterwards to change the strength.</p>",
+      + "<li>Its own clip \u2014 trim it to the length you want.</li></ul>",
     settings: "fade",                                 // strength only - no position
     places: true,                                     // puts a CLIP on a track -> offer Track
     editsSelection: true,                             // ...or edits the one already selected
+    trackHint: "Automatic puts it on top.",
     fadeLabel: "Strength",
     fadeDefault: 55,
     needsFmt: true,
     ready: "Ready — goes in at the playhead, on its own track.",
     cta: () => "Add vignette",
     working: "Adding the vignette…",
-    done: (r) => `Vignette added on <strong>${trackOf(r)}</strong>. Trim it to cover the shots you want.`,
+    done: (r) => `Added on <strong>${trackOf(r)}</strong>.`,
     action: () => addVignette(gradOpacity()),
   },
   unused: {
@@ -1061,29 +1177,30 @@ const TOOLS = {
       + "<p class=\"modal-hint\">Leftover OCHA templates go from the templates folder too. Nothing else on disk is touched.</p>",
     info: "ochaUnusedList()",
     list: true,
+    listLine: (n) => n
+      ? `${n} item${n === 1 ? " is" : "s are"} in the project but on no timeline.`
+      : "Nothing unused \u2014 every item is used in a sequence.",
     danger: true,
     cta: (n) => (n > 0 ? `Remove ${n} item${n === 1 ? "" : "s"}` : "Nothing selected"),
     working: "Removing…",
     once: true, doneCta: "Removed",
-    action: () => jsx(`ochaUnusedDelete(${lit(listTicked().join(","))})`),
-    done: (r) => String(r).split("|")[2] || "Done.",
+    action: () => jsx(`ochaUnusedDelete(${lit(listTicked().join(","))})`, 0),
+    done: proseOf,
   },
   tidy: {
-    title: "Tidy the project panel",
+    title: "Tidy project",
     explain: "<ul><li>Sorts the Project panel into 01 Footage / 02 Images / 03 Graphics / 04 Audio / 05 Other, plus 06 Missing.</li>"
       + "<li>Existing folders are emptied into those and removed. Sequences never move.</li></ul>"
       + "<p class=\"modal-hint\">Nothing on disk is touched. Undo with Cmd/Ctrl+Z.</p>",
     ready: "Ready — sorts whatever is loose at the top level.",
-    cta: () => "Tidy the project",
+    cta: () => "Tidy project",
     once: true, doneCta: "Tidied",
     working: "Sorting into bins…",
-    done: (r) => String(r).split("|")[2] || "Done.",
+    done: proseOf,
     action: "ochaTidyProject()",
   },
 };
 let curTool = null;
-
-const trackOf = (r) => (r.match(/track=([^|]*)/) || [])[1] || "its own track";
 
 function modalResult(msg, kind) {
   const r = $("modal-result");
@@ -1093,7 +1210,7 @@ function modalResult(msg, kind) {
 }
 function modalInfo(msg, isErr) {
   const el = $("modal-info");
-  el.hidden = false;
+  el.hidden = !msg;                              // nothing to say: no empty line
   el.className = "modal-info" + (isErr ? " is-err" : "");
   el.textContent = msg;
 }
@@ -1106,60 +1223,96 @@ function modalInfo(msg, isErr) {
    Run button turns into Done in edit mode - pressing Add while editing would
    quietly stack a second gradient on top of the first, which is the bug this
    whole feature exists to avoid. */
-let colourNeedsFix = false;   // sequence still HDR/wide-gamut -> the CTA fixes THAT first
 let editTarget = null, editFadeTimer = null;
+// When a tool's action started (0 = none running): the dialog must not close under
+// it... for MODAL_BUSY_GRACE_MS. Tool actions wait on Premiere with no time limit
+// (see jsx()), because Package can copy media for minutes; if Premiere drops the
+// callback the action never answers, so after the grace period the way out works
+// again. The action is NOT declared failed, and a result that arrives after the
+// dialog closed is discarded (toolRunSeq).
+const MODAL_BUSY_GRACE_MS = 20000;
+let modalBusySince = 0, modalBusyTimer = null, toolRunSeq = 0;
+let toolDone = false;         // the tool's action has succeeded in this dialog
+
+/* The dialog's footer, decided in ONE place. Two labels only:
+     "Cancel" - an action can still run, and none has succeeded yet;
+     "Done"   - everything else: the action succeeded, there is nothing to run
+                (nothing to remove, no sequence, a read error), or the tool
+                applies its changes live (Colour, reel framing, editing a
+                selected gradient or vignette).
+   The action button shows only while it has something to do. */
+function setFooter(canRun) {
+  const can = !!canRun && !editTarget;
+  $("modal-run").hidden = !can;
+  $("modal-cancel").textContent = can && !toolDone ? "Cancel" : "Done";
+}
 
 // Watch the selection WHILE an editsSelection modal is open: deselect the gradient
 // and the tool goes back to "Add gradient"; select one and it flips to editing.
 // Javi: "if I unselect the gradient it allows me to add a new one? It stays as
 // editing selected." Transitions only - re-running checkEditTarget every tick
 // would snap the slider back under the pointer mid-drag.
-setInterval(() => {
-  // Follow the selection while the Colour modal is open, so picking a different
-  // clip reloads ITS values rather than leaving the previous clip's on screen.
+// Both run from poll() at the bottom of the file.
+async function syncModalSelection() {
+  // Follow the selection while the Colour or reel modal is open, so picking a
+  // different clip reloads ITS values rather than leaving the previous clip's on screen.
   const m = $("tool-modal");
-  if (curTool === "colour" && m && !m.hidden && !colBusy) syncColourSelection(false);
-  if (curTool === "reel" && m && !m.hidden && !reelBusy) syncReframe(false);
-}, 900);
-
-setInterval(async () => {
-  if (!curTool) return;
-  const cfg = TOOLS[curTool];
+  if (!m || m.hidden) return;
+  if (curTool === "colour" && !colBusy) await syncColourSelection(false);
+  else if (curTool === "reel" && !reelBusy) await syncReframe(false);
+}
+async function syncEditTarget() {
+  const cfg = curTool ? TOOLS[curTool] : null;
   const modal = $("tool-modal");
-  if (!cfg || !cfg.editsSelection || !modal || modal.hidden) return;
+  if (!cfg || !cfg.editsSelection || !modal || modal.hidden || modalBusySince) return;
   const res = await jsx("ochaSelectedFade()") || "none";
+  if (TOOLS[curTool] !== cfg) return;                          // the dialog moved on meanwhile
+  hostFailed("fade", res);
   const el = res.indexOf("|") > 0 ? res.split("|")[0] : null;
   const match = el === curTool;
   if (match && !editTarget) checkEditTarget(cfg);              // selected one mid-modal
   else if (!match && editTarget) {                             // deselected mid-modal
     editTarget = null;
-    if ($("modal-editing")) $("modal-editing").hidden = true;
-    // Restore the CTA immediately - loadInfo() also does this, but it awaits the
-    // host first, and "Done" must not linger on screen while that happens.
-    const run = $("modal-run");
-    if (run) setCta(run, cfg.cta(1));
+    // Back to "add" mode at once - loadInfo() also restores the button, but it
+    // awaits the host first, and edit mode must not linger while that happens.
+    setEditMode(cfg, false);
+    setCta($("modal-run"), ctaOf(cfg, 1));
     loadInfo();                                                // restores Ready + enable state
   }
-}, 900);
+}
+
+/* Edit mode shows only what acts on the SELECTED clip, which is the slider.
+   Position and Track describe a clip that does not exist yet, and an Add button
+   would stack a second gradient on the first, so all three go and the one button
+   left is the way out - the same footer the reel uses in framing mode. */
+function setEditMode(cfg, on) {
+  $("modal-editing").hidden = !on;
+  $("grad-pos").hidden = on || cfg.settings !== "all";
+  if (on) $("grad-mid").hidden = true; else setMidUI();
+  $("modal-track-row").hidden = on || !cfg.places;
+  $("modal-track-hint").hidden = on || !cfg.places;
+  if (cfg.trackHint) $("modal-track-hint").textContent = cfg.trackHint;
+  if (on) {                                    // leaving edit mode: loadInfo() decides
+    setFooter(false);
+    $("modal-info").hidden = true;             // "Ready - goes in at the playhead" is about adding
+  }
+}
 
 async function checkEditTarget(cfg) {
   editTarget = null;
   const res = await jsx("ochaSelectedFade()") || "none";
-  const note = $("modal-editing"), run = $("modal-run");
-  if (res === "none" || res.indexOf("|") < 0) { if (note) note.hidden = true; return; }
-  const [el, val] = res.split("|");
-  if (el !== curTool) { if (note) note.hidden = true; return; }   // a vignette while in the gradient tool
+  if (TOOLS[curTool] !== cfg) return;          // closed or switched while Premiere answered
+  const [el, val] = res.indexOf("|") > 0 ? res.split("|") : [null, null];
+  // nothing selected, a read error, or a vignette while in the gradient tool
+  if (el !== curTool) { setEditMode(cfg, false); return; }
   editTarget = el;
   const label = el === "vignette" ? "vignette" : "readability gradient";
   const knob = el === "vignette" ? "Strength" : "Fade";
-  if (note) {
-    note.innerHTML = `<strong>Editing the selected ${esc(label)}.</strong> ` +
-      `${esc(knob)} changes apply to it straight away — nothing new is added.`;
-    note.hidden = false;
-  }
+  $("modal-editing").innerHTML = `<strong>Editing the selected ${esc(label)}.</strong> ` +
+    `${esc(knob)} changes apply to it straight away — nothing new is added.`;
+  setEditMode(cfg, true);
   const n = parseInt(val, 10);
   if (!isNaN(n)) { $("grad-op").value = n; $("grad-op-n").value = n; }
-  if (run) { setCta(run, "Done"); run.disabled = false; }
 }
 
 // Live write while editing. Debounced, so dragging is one call at the end of the
@@ -1173,7 +1326,8 @@ async function checkEditTarget(cfg) {
     clearTimeout(editFadeTimer);
     editFadeTimer = setTimeout(async () => {
       const r = await jsx(`ochaSetFade(${v})`) || "";
-      if (r.indexOf("ERR|") === 0) modalInfo(r.slice(4), true);
+      if (!editTarget || !r) return;             // closed / deselected meanwhile, or no answer in time
+      if (r.indexOf("ERR|") === 0) modalInfo(hostErrText(r), true);
       else modalInfo(`${editTarget === "vignette" ? "Strength" : "Fade"} set to ${v}%.`, false);
     }, 150);
   });
@@ -1185,7 +1339,7 @@ function openTool(key) {
   // A tool (gradient, reel, package, clean, caption styles) is always a different
   // function from editing a selected element. If we were bound to a clip, drop it and
   // clear Premiere's selection so opening the tool is a clean start, not a lingering
-  // "Update selected" behind the modal that the poll would keep reasserting.
+  // edit binding behind the modal that the poll would keep reasserting.
   // Gradient and vignette can EDIT the selected clip, so their selection is
   // left alone. Every other tool starts clean.
   const keepsSelection = !!TOOLS[key] && !!TOOLS[key].editsSelection;
@@ -1198,15 +1352,12 @@ function openTool(key) {
   // per-tool settings: "all" = position + fade, "fade" = fade only (position fixed)
   $("modal-list").hidden = !cfg.list;              // tick-list tools fill this in loadInfo
   $("modal-settings").hidden = !cfg.settings;
-  $("grad-pos").hidden = cfg.settings !== "all";
-  // Track: only for tools that place a clip, and reset to Automatic on every
-  // open so a choice made for one gradient cannot silently ride into the next.
-  if ($("modal-editing")) $("modal-editing").hidden = true;   // resolved async below
-  if ($("modal-colour")) $("modal-colour").hidden = !cfg.colour;
-  if ($("modal-reel")) $("modal-reel").hidden = !cfg.reel;
-  if ($("modal-track-row")) $("modal-track-row").hidden = !cfg.places;
-  if ($("modal-track-hint")) $("modal-track-hint").hidden = !cfg.places;
-  if (cfg.places && $("modal-track")) $("modal-track").value = "";
+  $("modal-colour").hidden = !cfg.colour;
+  $("modal-reel").hidden = !cfg.reel;
+  // Track: only for tools that place a clip (setEditMode below), and reset to
+  // Automatic on every open so a choice made for one gradient cannot silently
+  // ride into the next.
+  if (cfg.places) $("modal-track").value = "";
   // The fade slider is shared, so each tool names it and sets its own default -
   // "Fade" for the gradient, "Strength" for the vignette.
   if (cfg.settings) {
@@ -1221,36 +1372,44 @@ function openTool(key) {
     b.classList.toggle("is-active", b.dataset.pos === "bottom"));
   document.querySelectorAll("#grad-mid-w .seg__opt").forEach((b) =>
     b.classList.toggle("is-active", b.dataset.half === "full"));
-  setMidUI();
+  // Add mode to start with (position, Middle row, Track); checkEditTarget below
+  // switches to edit mode if the selected clip is this tool's own.
+  setEditMode(cfg, false);
   modalInfo("Checking the project…", false);        // live status line
   $("modal-result").hidden = true;
   const run = $("modal-run");
-  run.hidden = !!cfg.noRun;                         // button-only tools (Align) have no Run
-  // Nothing to cancel in a tool whose changes apply live: its only button is a way out.
-  $("modal-cancel").textContent = cfg.noRun ? "Close" : "Cancel";
-  if (!cfg.noRun) run.hidden = false;               // a `once` tool hid it last time
-  setCta(run, cfg.cta(0));
+  toolDone = false;
+  setFooter(!cfg.noRun);                            // Colour applies itself: no footer action
+  setCta(run, ctaOf(cfg, 0));
   run.disabled = true;
   run.classList.toggle("is-danger", !!cfg.danger);
+  if ($("tool-modal").hidden) modalOpener = document.activeElement;   // where focus returns on close
   $("tool-modal").hidden = false;
+  $("modal-box").focus();            // keyboard and screen readers start inside the dialog
   loadInfo();
   if (cfg.editsSelection) checkEditTarget(cfg);
-  if (cfg.colour) { colClip = null; syncColourSelection(true); }
+  if (cfg.colour) {
+    // Back to "Selected clips" on every open. Left on "Whole sequence" from last
+    // time, the first slider drag regraded the whole timeline.
+    document.querySelectorAll("#col-scope .seg__opt").forEach((b) =>
+      b.classList.toggle("is-active", b.dataset.scope === "sel"));
+    $("col-fix").hidden = true;      // shown by loadInfo only when the sequence needs fixing
+    colClip = null; syncColourSelection(true);
+  }
   if (cfg.reel) { reelClip = null; reelFraming = null; syncReframe(true); }
 }
 async function loadInfo() {
   const cfg = TOOLS[curTool];
   if (!hostReady) { await loadHost(); }
-  if (!hostReady) { modalInfo("Premiere host not ready — restart Premiere with a project open.", true); return; }
+  if (!hostReady) { modalInfo("Premiere host not ready — restart Premiere with a project open.", true); setFooter(false); return; }
   // Tools with no read-only probe (gradient, caption styles): nothing to count.
   // `needsFmt` = puts a clip on a timeline, so it needs an OCHA-format sequence;
   // installing caption styles writes to Premiere itself and needs no project.
   if (!cfg.info) {
     const ok = !cfg.needsFmt || !!curFmt;
-    modalInfo(ok ? cfg.ready
+    modalInfo(ok ? (cfg.ready || "")
                  : "Open a sequence in one of the OCHA formats (9:16, 4:5, 1:1, 16:9) first.", !ok);
-    setCta($("modal-run"), cfg.cta(1));
-    $("modal-run").disabled = !ok;
+    setRun(cfg, 1, ok);
     return;
   }
   const res = await jsx(cfg.info) || "";
@@ -1259,31 +1418,28 @@ async function loadInfo() {
   if (TOOLS[curTool] !== cfg) return;
   const parts = res.split("|");
   const ok = parts[0] === "OK";
-  const run = $("modal-run");
   // `infoLine` tools return OK|<count>: derive the status line and CTA from the
   // count itself (e.g. caption styles — installed / partly / not).
   if (cfg.infoLine) {
     const n = parseInt(parts[1], 10) || 0;
-    modalInfo(ok ? cfg.infoLine(n) : "Couldn't check Premiere's Text Styles.", !ok);
-    setCta(run, cfg.cta(n));
-    run.disabled = !ok;
+    modalInfo(ok ? cfg.infoLine(n) : (cfg.checkFail || "Couldn’t check Premiere’s Text Styles."), !ok);
+    setRun(cfg, n, ok);
     return;
   }
   if (cfg.list) {
-    const names = (parts[2] || "").split(String.fromCharCode(31)).filter(Boolean);
-    // The wording is per-tool now: Remove unused and Tidy tracks share this list
-    // machinery but are describing completely different things.
-    const listLine = cfg.listLine || ((n) => n
-      ? `${n} item(s) are in the project but on no timeline.`
-      : "Nothing unused \u2014 every item is used in a sequence.");
-    modalInfo(ok ? listLine(names.length)
-                 : (res.replace(/^ERR\|/, "") || "Couldn't scan the project."), !ok);
+    const names = (parts[2] || "").split(US).filter(Boolean);
+    // The wording is per-tool (`listLine`): Remove unused and Tidy tracks share
+    // this list machinery but describe completely different things.
+    modalInfo(ok ? cfg.listLine(names.length)
+                 : hostErrText(res, "Couldn’t scan the project."), !ok);
     $("modal-list").hidden = !names.length;
     fillList(names);
-    if (!names.length) { run.disabled = true; setCta(run, cfg.cta(0)); }
+    // An empty list leaves nothing to run. A full one: fillList's count has
+    // already set the button (enabled while at least one row is ticked).
+    if (!names.length) setRun(cfg, 0, false); else setFooter(true);
     return;
   }
-  const status = parts[1] || (ok ? "" : (res.replace(/^ERR\|/, "") || "Couldn't read the project."));
+  const status = ok ? (parts[1] || "") : hostErrText(res, "Couldn’t read the project.");
   const count = parts.length > 2 ? parseInt(parts[2], 10) : null;
   if (cfg.reel) {
     // "reel" | "crop" | "fill" — decides which half of the tool shows, and
@@ -1295,57 +1451,80 @@ async function loadInfo() {
       // Framing mode: the instruction line inside the block says what to do, so
       // the status line ("This is a reel... select a shot") would repeat it, and
       // there is nothing left to Run.
-      if ($("modal-info")) $("modal-info").hidden = true;
-      run.hidden = true;
-      $("modal-cancel").textContent = "Done";     // the only button left: a way out
+      $("modal-info").hidden = true;
+      setFooter(false);                           // the only button left: a way out
       return;
     }
-    run.hidden = false;
-    // back in convert mode (the sequence changed under an open dialog)
-    if ($("modal-result").hidden) $("modal-cancel").textContent = "Cancel";
+    setFooter(true);       // back in convert mode (the sequence changed under an open dialog)
   }
   modalInfo(status, !ok);
-  if (!ok) { run.disabled = true; setCta(run, cfg.cta(0)); return; }
-  // The Colour tool's count means "the sequence still needs Rec. 709", which
-  // changes what its button DOES - not whether it is usable. It always has
-  // clips to adjust, so countGated must not grey it out.
+  if (!ok) { setRun(cfg, 0, false); return; }
+  // The Colour tool's count means "the sequence still needs Rec. 709": it decides
+  // whether the Sequence section (and its Fix button) shows.
   if (cfg.colour) {
-    colourNeedsFix = (count > 0);
-    setColourFixUI(colourNeedsFix, status || "");
+    // Plain words, not the host's colour-space prose (Javi, 2026-12-11).
+    setColourFixUI(count > 0, count > 0 ? "This sequence will export washed out." : (status || ""));
     // The Sequence section already states this above its own button; repeating it
     // in the status line printed the same sentence twice in one modal.
     modalInfo("", false);
-    if ($("modal-info")) $("modal-info").hidden = true;
+    $("modal-info").hidden = true;
     return;
   }
-  setCta(run, cfg.cta(isNaN(count) ? 0 : (count == null ? 1 : count)));
-  run.disabled = (cfg.countGated && !cfg.colour) ? !(count > 0) : false;
+  setRun(cfg, isNaN(count) ? 0 : (count == null ? 1 : count), cfg.countGated ? count > 0 : true);
+}
+// The footer's action button for `n` things: label, enabled state and footer
+// together, so no branch can leave a visible button with a stale label.
+function setRun(cfg, n, can) {
+  const run = $("modal-run");
+  setCta(run, ctaOf(cfg, n));
+  run.disabled = !can;
+  setFooter(can);
 }
 async function runToolAction() {
   const cfg = TOOLS[curTool];
   // EDIT MODE: the slider has already applied the change live, so Run just closes.
   // Running the action here would add a SECOND gradient on top of the one being
   // edited - exactly the mistake this mode exists to prevent.
-  if (editTarget) { $("tool-modal").hidden = true; curTool = null; editTarget = null; return; }
-  // Colour with a healthy sequence: the sliders already did the work live, so
-  // the button is only a way out.
-  if (cfg.colour && !colourNeedsFix) { $("tool-modal").hidden = true; curTool = null; return; }
+  // (The button is hidden in edit mode; this is the guard behind it.)
+  if (editTarget) { closeModal(); return; }
+  if (!cfg || !cfg.action || modalBusySince) return;
   const run = $("modal-run"), cancel = $("modal-cancel");
   run.disabled = true; cancel.disabled = true;
   modalResult(cfg.working, "run");
   // `action` is either a host call string, or a function returning one (tools whose
-  // call depends on the modal's own settings, e.g. the gradient's position/fade)
-  const res = (typeof cfg.action === "function" ? await cfg.action() : await jsx(cfg.action)) || "";
+  // call depends on the modal's own settings, e.g. the gradient's position/fade).
+  // modalBusySince keeps the dialog open until the result is in: Esc, the X and
+  // the scrim used to close it mid-run, and the result was then written to nobody.
+  let res = "";
+  const runId = ++toolRunSeq;
+  modalBusySince = Date.now();
+  clearTimeout(modalBusyTimer);
+  // Every path that ends or lets go of this run clears the timer, so when it fires
+  // the run is still the one in progress.
+  modalBusyTimer = setTimeout(() => { cancel.disabled = false; }, MODAL_BUSY_GRACE_MS);
+  try {
+    res = (typeof cfg.action === "function" ? await cfg.action() : await jsx(cfg.action, 0)) || "";
+  } catch (e) {
+    res = "ERR|" + (e && e.message ? e.message : e);
+  }
+  // Closed while it ran (only possible after the grace period): this result
+  // belongs to a dialog that is gone, or to another tool's by now.
+  if (runId !== toolRunSeq) return;
+  clearTimeout(modalBusyTimer);
+  modalBusySince = 0;
   const ok = res.indexOf("OK|") === 0;
   try { Analytics.ping("tool:" + curTool + (ok ? "" : ":failed")); } catch (e) {}
   // `done` turns the host's kv reply (track=V2|set=…) into a sentence; without one
   // the reply is already prose (the counting tools), so just strip the status prefix.
-  const warn = (res.match(/warn=(.*)$/) || [])[1];
-  let msg = ok && cfg.done ? cfg.done(res) : res.replace(/^(OK|WARN|ERR)\|/, "");
-  if (ok && cfg.done && warn) msg += ` <em>${warn}</em>`;
+  // Host text is plain text and the result line is HTML: escape whatever is not
+  // built by a `done`. The warning match is NOT greedy (more fields can follow it).
+  const warn = kvOf(res, "warn");
+  let msg = ok && cfg.done ? cfg.done(res) : esc(hostErrText(res).replace(/^(OK|WARN)\|/, ""));
+  if (ok && cfg.done && warn) msg += ` <em>${esc(warn)}</em>`;
   modalResult(msg || "No response from Premiere.", ok ? "ok" : "err");
   cancel.disabled = false;
-  cancel.textContent = ok ? "Done" : "Close";
+  toolDone = ok;
+  setFooter(true);        // success: "Done". Failure: "Cancel", and the action can run again
   if (ok && cfg.once) {
     // One-shot tools: grey the CTA rather than hide it, so it's obvious the action
     // ran rather than the button having vanished. Reopening the tool resets it.
@@ -1396,20 +1575,51 @@ $("modal-list-none").addEventListener("click", () => {
   $("modal-list-items").querySelectorAll("input").forEach((c) => { c.checked = false; }); listCount();
 });
 
+// The ONE way out of the dialog: the footer button, the X, the scrim and Esc.
 function closeModal() {
+  // A tool is mid-run: its result has to land first. Past the grace period the
+  // run is let go instead (see MODAL_BUSY_GRACE_MS); bumping toolRunSeq makes
+  // its late result a no-op.
+  if (modalBusySince) {
+    if (Date.now() - modalBusySince < MODAL_BUSY_GRACE_MS) return;
+    toolRunSeq++; modalBusySince = 0; clearTimeout(modalBusyTimer);
+    $("modal-run").disabled = false;
+  }
   $("tool-modal").hidden = true;
-  $("modal-cancel").textContent = "Cancel";
   $("modal-cancel").disabled = false;
   curTool = null;
+  editTarget = null;
+  toolDone = false;
+  // Focus goes back to the button that opened the dialog, when it is still there.
+  if (modalOpener && document.contains(modalOpener)) { try { modalOpener.focus(); } catch (e) {} }
+  modalOpener = null;
 }
-$("tool-reel").addEventListener("click", () => openTool("reel"));
-$("tool-gradient").addEventListener("click", () => openTool("gradient"));
-$("text-grad-btn").addEventListener("click", () => openTool("gradient"));
-$("tool-package").addEventListener("click", () => openTool("package"));
-$("tool-webapp").addEventListener("click", () => openTool("webapp"));
-$("tool-colour").addEventListener("click", () => openTool("colour"));
-$("tool-tidy").addEventListener("click", () => openTool("tidy"));
-$("tool-vignette").addEventListener("click", () => openTool("vignette"));
+/* Keyboard: Tab stays inside the open dialog. Without this it walks into the
+   panel behind the scrim, where nothing can be seen or clicked. */
+let modalOpener = null;
+function modalFocusables() {
+  return [...$("modal-box").querySelectorAll("button, input, select, textarea, a[href], [tabindex]")]
+    .filter((e) => !e.disabled && e.tabIndex >= 0 && e.offsetParent !== null);
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Tab" || $("tool-modal").hidden) return;
+  const f = modalFocusables();
+  if (!f.length) { e.preventDefault(); $("modal-box").focus(); return; }
+  const first = f[0], last = f[f.length - 1], act = document.activeElement;
+  const inside = $("modal-box").contains(act) && act !== $("modal-box");
+  if (e.shiftKey && (!inside || act === first)) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && (!inside || act === last)) { e.preventDefault(); first.focus(); }
+});
+// Every button that opens a tool, on any tab: element id -> TOOLS key.
+const TOOL_OPENERS = {
+  "tool-reel": "reel", "tool-colour": "colour", "tool-gradient": "gradient",
+  "tool-vignette": "vignette", "tool-tidytracks": "tidytracks", "tool-unused": "unused",
+  "tool-tidy": "tidy", "tool-package": "package", "tool-webapp": "webapp",
+  "text-grad-btn": "gradient",                                   // Branding > Text
+  "cap-install": "capstyles", "cap-guides": "capguides", "cap-gradient": "gradient",
+  "color-banner-fix": "colour",                                  // the washed-out warning
+};
+Object.keys(TOOL_OPENERS).forEach((id) => $(id).addEventListener("click", () => openTool(TOOL_OPENERS[id])));
 // Look buttons preload the four sliders, so you can SEE what a look is and nudge
 // it before applying. Numbers mirror OCHA_LOOKS in the host, which mirrors the web
 // app's engine/look.py - one colour model across both products.
@@ -1436,7 +1646,7 @@ const colVal = (id) => parseInt(($(id) || {}).value, 10) || 0;
    The first call on a clip is the slow one (Lumetri has to be attached and its
    parameters take a beat to appear); every call after that just sets values. */
 let colTimer = null, colBusy = false, colPending = false;
-let colClip = null;                      // whose values the sliders are showing
+let colClip = null;                      // whose values the sliders show: clip id (name if the start was unreadable)
 
 /* Load the SELECTED clip's existing grade into the sliders.
    Javi: "can everything reset when a new clip is selected? and can the edited
@@ -1460,7 +1670,8 @@ function setColSliders(v) {
 
 /* "Selected clips" with nothing selected: the sliders would act on nothing, so
    they are replaced by one instruction line. "Whole sequence" always shows them.
-   Gates sit on plain wrappers (hidden loses to an author display rule). */
+   (`hidden` works on any element in this panel: styles.css has ONE global
+   `[hidden] { display: none !important }`, so no gate needs a special wrapper.) */
 let colHasClip = false;
 function colGate() {
   const all = colScope() === "all";
@@ -1471,7 +1682,10 @@ function colGate() {
   if ($("col-live")) $("col-live").hidden = !all;    // only "all" behaves differently
 }
 async function syncColourSelection(force) {
-  const res = await jsx("ochaReadColour()") || "none";
+  const raw = await jsx("ochaReadColour()") || "none";
+  if (curTool !== "colour") return;              // closed or switched while Premiere answered
+  hostFailed("colour", raw);                     // a read error counts as nothing selected
+  const { body: res, id } = splitId(raw);        // OK|<name>|b|c|s|w|sh|hi|id=<clip id>
   const banner = $("col-clip");
   if (res.indexOf("OK|") !== 0) {
     if (colClip !== null || force) { colClip = null; setColSliders([0, 0, 0, 0, 0, 0]); }
@@ -1483,8 +1697,11 @@ async function syncColourSelection(force) {
   const name = p[1];
   if (banner) { banner.textContent = name; banner.classList.add("is-on"); }
   colHasClip = true; colGate();
-  if (name === colClip && !force) return;          // same clip: leave the sliders alone
-  colClip = name;
+  // Keyed on the id, not the name: every piece of a razored shot shares a name,
+  // so by name the first piece's grade stayed on screen for the second.
+  const key = id || name;
+  if (key === colClip && !force) return;           // same clip: leave the sliders alone
+  colClip = key;
   setColSliders([p[2], p[3], p[4], p[5], p[6], p[7]].map((n) => parseInt(n, 10) || 0));
 }
 
@@ -1499,6 +1716,11 @@ async function syncColourSelection(force) {
    is visible and native, and a second in/out mechanism inside the panel would be
    an invisible one. */
 let reelClip = null, reelMode = "hold", reelBusy = false, reelTimer = null;
+// Zoom is sent to the host ONLY after the user moved the Zoom control on this
+// shot. Sent on every write, a shot whose Scale is keyframed refused even a
+// plain sideways move. reelZoomHome = what the host said the zoom is.
+let reelZoomTouched = false, reelZoomHome = 100;
+const REEL_ZOOM_MIN = 1;                    // the host needs zoom > 0; the inputs' min matches
 let reelSourceShape = null;                 // "crop" | "fill" | "reel" — from ochaReelInfo
 
 /* The tile does DIFFERENT work depending on the open sequence, so it should not
@@ -1538,7 +1760,7 @@ function reelShowMode(framing) {
   if ($("reel-opts")) $("reel-opts").hidden = !!framing || reelSourceShape !== "crop";
 }
 /* Until a shot is selected the framing controls act on nothing, so they are
-   replaced by one instruction line. Gates sit on plain wrappers. */
+   replaced by one instruction line. */
 function reelGate(hasClip) {
   if ($("reel-pick")) $("reel-pick").hidden = !!hasClip;
   if ($("reel-controls")) $("reel-controls").hidden = !hasClip;
@@ -1547,7 +1769,6 @@ function setReelMode(mode) {
   reelMode = mode === "pan" ? "pan" : "hold";
   document.querySelectorAll("#reel-mode .seg__opt").forEach((o) =>
     o.classList.toggle("is-active", o.dataset.mode === reelMode));
-  // the gate sits on the plain wrapper; .adj-row sets display and would win
   if ($("reel-b-wrap")) $("reel-b-wrap").hidden = reelMode !== "pan";
   if ($("reel-a-lab")) $("reel-a-lab").textContent = reelMode === "pan" ? "Starts at" : "Position";
 }
@@ -1556,12 +1777,15 @@ function setReelMode(mode) {
    for the same clip (on open, and after a reset). */
 async function syncReframe(force) {
   const res = await jsx("ochaReframeInfo()") || "none";
+  if (curTool !== "reel") return;                // closed or switched while Premiere answered
+  const failed = hostFailed("reframe", res);
   const banner = $("reel-clip");
   const say = (txt, on) => { if (banner) { banner.textContent = txt; banner.classList.toggle("is-on", !!on); } };
   if (res.indexOf("OK|") !== 0) {
     // "notreel" means the tool is in CONVERT mode: show the pre-conversion
     // options instead of framing controls for a reel that does not exist yet.
-    reelShowMode(res.indexOf("notreel") !== 0);
+    // A read ERROR says nothing about the sequence, so the mode stays as it is.
+    if (!failed) reelShowMode(res.indexOf("notreel") !== 0);
     if (reelClip !== null || force) { reelClip = null; setReelSliders(0, 0); setReelMode("hold"); }
     reelGate(false);                     // instruction line instead of dead controls
     say("", false);
@@ -1572,14 +1796,17 @@ async function syncReframe(force) {
   reelShowMode(true);
   reelGate(true);
   say(name, true);
-  // Keyed on START TICKS (p[6]), not the name: razoring a shot - which is the
+  // Keyed on the clip id (p[6]), not the name: razoring a shot - which is the
   // workflow this tool tells you to use - gives every piece the same clip.name,
   // so keying on the name left piece 1's numbers on screen while piece 2 was
   // selected, and the next click wrote them onto piece 2.
   if (id === reelClip && !force) return;           // same clip: don't yank the slider mid-drag
   reelClip = id;
+  reelZoomTouched = false;
+  const z = parseInt(p[7], 10);
+  reelZoomHome = isNaN(z) || z < REEL_ZOOM_MIN ? 100 : z;
   setReelMode(p[2]);
-  setReelSliders(parseInt(p[3], 10) || 0, parseInt(p[4], 10) || 0, parseInt(p[7], 10) || 100);
+  setReelSliders(parseInt(p[3], 10) || 0, parseInt(p[4], 10) || 0, reelZoomHome);
 }
 
 /* Debounced so dragging doesn't queue one ExtendScript round trip per pixel;
@@ -1589,23 +1816,39 @@ function scheduleReframe(now) {
   const go = async () => {
     if (!reelClip) return;
     reelBusy = true;
-    const a = parseInt(($("reel-a") || {}).value, 10) || 0;
-    const b = reelMode === "pan" ? (parseInt(($("reel-b") || {}).value, 10) || 0) : a;
-    const z = parseInt(($("reel-z") || {}).value, 10) || 100;
-    const r = await jsx(`ochaSetReframe(${lit(reelMode)},${lit(String(a))},${lit(String(b))},${lit(String(z))})`) || "";
+    const a = colVal("reel-a");
+    const b = reelMode === "pan" ? colVal("reel-b") : a;
+    // isNaN, not "|| 100": 0 is falsy, and a zoom dragged to the bottom jumped
+    // the shot to fit-the-frame while the slider read 0.
+    let z = parseInt(($("reel-z") || {}).value, 10);
+    if (isNaN(z)) z = reelZoomHome;
+    if (z < REEL_ZOOM_MIN) z = REEL_ZOOM_MIN;
+    const zArg = reelZoomTouched ? String(z) : "";     // empty = leave Scale alone
+    // 5th argument = the clip these numbers belong to. The host checks it against
+    // the selection, so a write that lands after the user clicked another shot is
+    // refused instead of reframing the wrong one.
+    const r = await jsx(`ochaSetReframe(${lit(reelMode)},${lit(String(a))},${lit(String(b))},${lit(zArg)},${lit(reelClip)})`) || "";
     reelBusy = false;
-    if (String(r).indexOf("ERR|") === 0) modalInfo(String(r).slice(4), true);
+    if (String(r).indexOf("ERR|") === 0 && curTool === "reel") {
+      modalInfo(hostErrText(r), true);
+      // Zoom refused (Scale is keyframed): put the control back where the clip
+      // really is, so the next sideways move is not refused for the same reason.
+      if (r.indexOf("ERR|keyed|Zoom") === 0) { reelZoomTouched = false; setReelSliders(a, b, reelZoomHome); }
+    }
   };
   if (now) go(); else reelTimer = setTimeout(go, 140);
 }
 
 ["reel-a", "reel-b", "reel-z"].forEach((id) => {
   const s = $(id), n = $(id + "-n");
-  if (s) s.addEventListener("input", () => { if (n) n.value = s.value; scheduleReframe(false); });
-  if (n) n.addEventListener("change", () => { if (s) s.value = n.value; scheduleReframe(true); });
+  const isZoom = id === "reel-z";
+  const touch = () => { if (isZoom) reelZoomTouched = true; };
+  if (s) s.addEventListener("input", () => { touch(); if (n) n.value = s.value; scheduleReframe(false); });
+  // slider first (it clamps), then the box takes the clamped value back
+  if (n) n.addEventListener("change", () => { touch(); if (s) { s.value = n.value; n.value = s.value; } scheduleReframe(true); });
   const r = $(id + "-r");
-  const home = id === "reel-z" ? 100 : 0;      // zoom's "home" is fit-the-frame
-  if (r) r.addEventListener("click", () => { if (s) s.value = home; if (n) n.value = home; scheduleReframe(true); });
+  const home = isZoom ? 100 : 0;               // zoom's "home" is fit-the-frame
+  if (r) r.addEventListener("click", () => { touch(); if (s) s.value = home; if (n) n.value = home; scheduleReframe(true); });
 });
 document.querySelectorAll("#reel-mode .seg__opt").forEach((b) =>
   b.addEventListener("click", () => { setReelMode(b.dataset.mode); scheduleReframe(true); }));
@@ -1630,25 +1873,28 @@ COL_IDS.forEach((id) => {
 if ($("col-reset-all")) $("col-reset-all").addEventListener("click", () => resetColour(COL_IDS));
 
 // The sequence fix: its own button, its own section, at the bottom.
-function setColourFixUI(needs, why) {
+// The section shows only when there is something to fix, or (`keep`) to confirm
+// a fix just made: on a correct sequence it only repeated "nothing to fix"
+// above a button that could not be pressed.
+function setColourFixUI(needs, why, keep) {
   const b = $("col-fix-btn"), w = $("col-fix-why");
+  $("col-fix").hidden = !needs && !keep;
   if (w) w.textContent = why || "";
   if (!b) return;
   b.disabled = !needs;
-  b.textContent = needs ? "Set sequence to Rec. 709" : "Sequence is Rec. 709";
+  b.textContent = "Fix sequence";
 }
 if ($("col-fix-btn")) {
   $("col-fix-btn").addEventListener("click", async () => {
     const b = $("col-fix-btn");
     b.disabled = true; b.textContent = "Setting\u2026";
-    const r = await jsx("ochaFixColor()") || "";
+    const r = await jsx("ochaFixColor()", JSX_LONG_MS) || "";
     if (r.indexOf("OK|") === 0) {
-      colourNeedsFix = false;
-      setColourFixUI(false, "Set to Rec. 709. Scrub the timeline \u2014 the washed-out look should be gone.");
+      setColourFixUI(false, "Fixed. Scrub the timeline \u2014 the washed-out look should be gone.", true);
       const drift = (String(r).match(/drift=(.*)$/) || [])[1];
       if (drift) modalInfo("Note \u2014 other sequence settings also moved: " + drift, true);
     } else {
-      setColourFixUI(true, r.replace(/^ERR\|/, "") || "Could not change the sequence.");
+      setColourFixUI(true, hostErrText(r, "Could not change the sequence."));
     }
   });
 }
@@ -1662,11 +1908,21 @@ async function applyColourLive() {
   try {
     const r = await jsx(`ochaApplyColour(${colVal("col-b")},${colVal("col-c")},` +
       `${colVal("col-s")},${colVal("col-w")},${colVal("col-sh")},${colVal("col-hi")},` +
-      `${lit(colScope())})`) || "";
-    if (r.indexOf("ERR|") === 0) modalInfo(r.slice(4), true);
+      `${lit(colScope())})`, JSX_LONG_MS) || "";    // a whole-sequence grade touches every clip
+    if (curTool !== "colour") return;            // closed while Premiere worked: nothing to tell
+    if (!r) return;                              // no answer in time: nothing true to say
+    if (r.indexOf("ERR|") === 0) modalInfo(hostErrText(r), true);
     else {
       const n = String(r).split("|")[1];
-      modalInfo(`Applied to ${n} clip${n === "1" ? "" : "s"}.`, false);
+      // keyed=<n>: clips where a keyframed control was left alone. Without this
+      // the line said "Applied" while the picture did not change. skipped=<n>:
+      // graphics left out of a whole-sequence grade.
+      const keyed = parseInt(kvOf(r, "keyed"), 10) || 0;
+      const skipped = parseInt(kvOf(r, "skipped"), 10) || 0;
+      let said = `Applied to ${n} clip${n === "1" ? "" : "s"}.`;
+      if (keyed) said += " Keyframed controls were left alone.";
+      if (skipped) said += " Graphics were left out.";
+      modalInfo(said, !!keyed);
     }
   } finally {
     colBusy = false;
@@ -1707,9 +1963,6 @@ COL_IDS.forEach((id) => {
   if (nu) nu.addEventListener("change", () => scheduleColour(true));
 });
 
-$("tool-tidytracks").addEventListener("click", () => openTool("tidytracks"));
-$("tool-unused").addEventListener("click", () => openTool("unused"));
-$("color-banner-fix").addEventListener("click", () => openTool("colour"));
 $("modal-run").addEventListener("click", runToolAction);
 $("modal-cancel").addEventListener("click", closeModal);
 $("modal-x").addEventListener("click", closeModal);
@@ -1725,10 +1978,7 @@ document.querySelectorAll(".ext-link").forEach((a) => {
     if (!url) return;
     if (url.indexOf("crisisrelief") !== -1) { try { Analytics.ping("donate:click"); } catch (er) {} }
     if (url.indexOf("quickvid_BDU") !== -1) { try { Analytics.ping("webapp:open"); } catch (er) {} }
-    try {
-      if (window.cep && window.cep.util) window.cep.util.openURLInDefaultBrowser(url);
-      else window.open(url);
-    } catch (err) { try { window.open(url); } catch (e2) {} }
+    openExternal(url);
   });
 });
 
@@ -1798,7 +2048,7 @@ loadWhatsNew();
 function updateMenuStatus() {
   const el = $("menu-update-status");
   if (el) {
-    if (!latestInfo) el.textContent = "Update check: not reached yet";
+    if (!latestInfo) el.textContent = "Couldn’t check for updates";
     else if (cmpVer(PANEL_VERSION, latestInfo.version) >= 0) el.innerHTML = "✓ You have the latest version";
     else el.innerHTML = "New version <strong>v" + esc(latestInfo.version) + "</strong> available — see the banner";
   }
@@ -1891,7 +2141,7 @@ function showUpdateBanner(info) {
           const res = AutoUpdater.apply(info.version);
           if (!res.ok) {
             btn.disabled = false;
-            bannerMsg("Couldn't start the installer: " + esc(res.error) + ". ");
+            bannerMsg("Couldn’t start the installer: " + esc(res.error) + ". ");
             linkOut(url, "Download it manually");
             Analytics.ping("update:failed");
             return;
@@ -1920,12 +2170,7 @@ function linkOut(url, label) {
   const a = document.createElement("u");
   a.className = "update-link-out";
   a.textContent = label;
-  a.onclick = () => {
-    try {
-      if (window.cep && window.cep.util) window.cep.util.openURLInDefaultBrowser(url);
-      else window.open(url);
-    } catch (e) { try { window.open(url); } catch (e2) {} }
-  };
+  a.onclick = () => openExternal(url);
   m.appendChild(a);
 }
 
@@ -1943,7 +2188,7 @@ function reportUpdateResult() {
     // land (the exact failure we shipped once: helper "succeeded", files never
     // changed). Say so instead of celebrating a phantom update.
     if (st.version && cmpVer(PANEL_VERSION, st.version) < 0) {
-      bannerMsg("The update to <strong>v" + esc(st.version) + "</strong> didn't take \u2014 still running v" + PANEL_VERSION + ". See \u22ee menu for diagnostics.");
+      bannerMsg("The update to <strong>v" + esc(st.version) + "</strong> didn’t take \u2014 still running v" + PANEL_VERSION + ". See \u22ee menu for diagnostics.");
       Analytics.ping("update:phantom");
     } else {
       bannerMsg("Updated to <strong>v" + esc(st.version || PANEL_VERSION) + "</strong> \u2713");
@@ -1952,7 +2197,7 @@ function reportUpdateResult() {
     bar.hidden = false;
   } else if (st.kind === "error") {
     $("update-now").hidden = true;
-    bannerMsg("The last update didn't install: " + esc(st.message));
+    bannerMsg("The last update didn’t install: " + esc(st.message));
     bar.hidden = false;
   } else if (st.kind === "staged") {
     $("update-now").hidden = true;
@@ -1961,7 +2206,7 @@ function reportUpdateResult() {
     // be a promise nobody keeps \u2014 the DataViz "pending" lesson.
     const re = AutoUpdater.apply(st.version);
     if (re.ok) bannerMsg("v" + esc(st.version) + " is downloaded \u2014 <strong>quit Premiere</strong> to finish installing.");
-    else bannerMsg("Update couldn't restart: " + esc(re.error));
+    else bannerMsg("Update couldn’t restart: " + esc(re.error));
     bar.hidden = false;
   }
 }
@@ -1979,7 +2224,7 @@ const GUIDES_AUTO_KEY = "ocha-guides-installed";
 loadHost().then(() => {
   try {
     if (!hostReady || localStorage.getItem(GUIDES_AUTO_KEY) === PANEL_VERSION) return;
-    jsx("ochaInstallCaptionGuides()").then((res) => {
+    jsx("ochaInstallCaptionGuides()", 0).then((res) => {
       if ((res || "").indexOf("OK|") === 0) {
         try { localStorage.setItem(GUIDES_AUTO_KEY, PANEL_VERSION); } catch (e1) {}
         try { Analytics.ping("capguides:auto"); } catch (e2) {}
@@ -1987,8 +2232,8 @@ loadHost().then(() => {
     });
   } catch (e) { /* never let auto-install break panel boot */ }
 });
-// anonymous usage pings (version / event / approximate city) — see js/analytics.js.
-// Never sends typed text, project names or paths. No-op until configured.
+// anonymous usage pings (version / event / time zone) — see js/analytics.js.
+// Never sends typed text, project names or paths.
 try { Analytics.init(PANEL_VERSION); } catch (e) { /* analytics must never break the panel */ }
 // ONE dismiss (×) handler for the update banner, whatever state it's in. It used to
 // be wired only inside showUpdateBanner, so the post-update "Updated ✓" / error /
@@ -1999,6 +2244,23 @@ $("update-dismiss").addEventListener("click", () => {
 });
 reportUpdateResult();           // did an update land while we were away?
 checkForUpdate();               // once on load; a new release surfaces on next panel open
-setInterval(refresh, 2500);
-setInterval(syncAdjust, 900);   // bind the Position sliders to a selected OCHA clip (0.42)
-setInterval(syncText, 900);     // bind the text fields to a selected OCHA clip
+/* ONE way to poll Premiere. A tick never starts while the previous one is still
+   waiting on the host: ExtendScript runs calls one at a time, so when Premiere is
+   busy (a render, a save, an import) overlapping ticks only pile up behind each
+   other and all land at once afterwards. An error in a tick goes to the status
+   line like any other panel error, and the next tick still runs. */
+function poll(fn, ms) {
+  let busy = false;
+  setInterval(async () => {
+    if (busy) return;
+    busy = true;
+    try { await fn(); }
+    catch (e) { window.onerror(String(e && e.message ? e.message : e), fn.name, 0); }
+    finally { busy = false; }
+  }, ms);
+}
+poll(refresh, 2500);            // format chip, colour warning, track list
+poll(syncAdjust, 900);          // bind the Position sliders to a selected OCHA clip
+poll(syncText, 900);            // bind the text fields to a selected OCHA clip
+poll(syncModalSelection, 900);  // Colour / reel dialog follows the selected clip
+poll(syncEditTarget, 900);      // gradient / vignette dialog: add <-> edit the selected one

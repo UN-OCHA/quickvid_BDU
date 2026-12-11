@@ -4,12 +4,19 @@
  * OWN Apps Script deployment so it can never inflate the DataViz figures (that
  * endpoint appends to one flat log its dashboard counts wholesale).
  *
- * WHAT IS SENT, and nothing else:
- *   v   = panel version          e.g. "0.27.0"
+ * WHAT IS SENT, and nothing else (three fields, to ENDPOINT only):
+ *   v   = panel version          e.g. "2026.0.56"
  *   e   = event name             e.g. "open:mac", "add:lt", "tool:reel"
- *   loc = approximate location   e.g. "Geneva, Switzerland"  (city/country only)
+ *   loc = coarse location        e.g. "Europe/Zurich" — the computer's TIME ZONE,
+ *         read locally. The same field and value the web app sends
+ *         (browser/analytics.js), so both land in the same sheet column.
  * NEVER send project names, typed text, file paths or sequence names — the point
  * is "which features get used, on what platform", not who did what.
+ *
+ * NO THIRD PARTY, EVER. Until 2026.0.56 `loc` was a city and country looked up
+ * from the user's IP address at ip-api.com, over plain http: every panel start
+ * told an outside service the colleague's IP. Do not bring a geo lookup back —
+ * the time zone gives the region and identifies nobody.
  *
  * Fire-and-forget: every call is wrapped, a failure is silent, and nothing here
  * may ever block or break the panel.
@@ -26,7 +33,6 @@ var Analytics = (function () {
   var ENDPOINT = "https://script.google.com/macros/s/AKfycbwxIHRGOb5rLeXbL2RtHDNFMPRRNrBg8VvEnHp-mru8u4lTkiRfrmb8ItSN_aTrUQ_2-g/exec";
 
   var _version = "";
-  var _location = "unknown";
   var _platform = "other";
 
   function detectPlatform() {
@@ -39,35 +45,17 @@ var Analytics = (function () {
     return "other";
   }
 
+  // The time zone name, e.g. "Europe/Zurich". Read from the computer: no request.
+  function where() {
+    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "unknown"; }
+    catch (e) { return "unknown"; }
+  }
+
   function init(appVersion) {
     if (!ENDPOINT) return;                       // not configured — stay silent
     _version = appVersion || "";
     _platform = detectPlatform();
-
-    // Look up the approximate location once, then fire the startup ping so it
-    // lands with a real value instead of "unknown".
-    var fired = false;
-    function fire() {
-      if (fired) return;
-      fired = true;
-      ping("open:" + _platform);
-    }
-    try {
-      var geo = new XMLHttpRequest();
-      geo.open("GET", "http://ip-api.com/json/?fields=city,country", true);
-      geo.timeout = 5000;
-      geo.onload = function () {
-        try {
-          var loc = JSON.parse(geo.responseText);
-          _location = (loc.city || "") + ", " + (loc.country || "");
-        } catch (e) {}
-        fire();
-      };
-      geo.onerror = fire;
-      geo.ontimeout = fire;
-      geo.send();
-    } catch (e) { fire(); }
-    setTimeout(fire, 6000);                      // safety net: never wait forever
+    ping("open:" + _platform);
   }
 
   function ping(event) {
@@ -77,7 +65,7 @@ var Analytics = (function () {
       xhr.open("GET", ENDPOINT +
         "?v=" + encodeURIComponent(_version) +
         "&e=" + encodeURIComponent(event || "open") +
-        "&loc=" + encodeURIComponent(_location), true);
+        "&loc=" + encodeURIComponent(where()), true);
       xhr.timeout = 5000;
       xhr.onerror = function () {};
       xhr.send();

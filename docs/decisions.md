@@ -3,6 +3,50 @@
 Decisions locked during the build, with the reasoning, so the next person
 (or future me) doesn't relitigate them. Append-only.
 
+## 2026-12-11 — Plugin 2026.0.57: the pre-sharing audit (UX, UI and code)
+
+Before sharing the plugin with colleagues, Javier asked for a full audit. Three
+read-only audits (host script, panel code, every screen in a simulated panel), then
+fixes, a code review, a clean-up pass and his approval of every new line of text.
+
+What changed, and why:
+- **Clip identity is `v<track>:<start ticks>`** (`ochaClipId`). Start ticks alone
+  (the earlier fix for razored pieces sharing a name) still merged two graphics added
+  at the same playhead on different tracks: the panel kept one clip's values and wrote
+  them onto the other. The panel treats the id as an opaque string. The track is found
+  by a binary search per track, because this runs on every selection poll.
+- **Every `jsx()` call has a wait limit** (10 s default, longer for Add and Colour, none
+  for tool actions). Premiere can drop an evalScript callback; before, one dropped
+  reply stopped that poll for good. Tool dialogs can be closed again after 20 s, and a
+  late result is discarded, never shown in the next dialog.
+- **Keyframed parameters are never written** (`ochaSetParam` checks `isTimeVarying`
+  first) and the panel says so, instead of reporting a success Premiere ignored.
+- **Whole-sequence Colour skips graphics** (OCHA elements and other Motion Graphics
+  templates). Premiere's own Type-tool text is still graded: nothing tells it apart
+  from footage reliably.
+- **QE is enabled where it is used** (`ochaQE`): Tidy tracks and Colour failed in a
+  fresh session until the reel tool had run once, with a message blaming Premiere.
+- **Names in replies are sanitised** (`ochaSafe`: `|`, char 30, char 31 become `/`;
+  track lists join on char 31). A `|` in a name shifted every later field.
+- **Screens:** one exit-button rule (Cancel before an action, Done after it and in live
+  tools), editing a clip hides the controls that cannot act on it, dead controls on
+  Ending and Location gated, dialogs scroll instead of running off a short panel,
+  focus stays inside an open dialog, 24 px click areas, a readable danger red.
+- **Text:** 27 lines rewritten and approved by Javier, e.g. no colour-space names
+  ("This sequence will export washed out." / "Fix sequence"), "clip" everywhere
+  instead of "shot", one name per tool on tile, title and button.
+- **Analytics:** the panel no longer sends the IP to ip-api.com for a city and country.
+  `loc` is now the computer's time zone, as in the web app. Same sheet column.
+
+STANDING FINDING: a catch that returns a normal-looking value hides a missing function.
+`ochaReadColour` called a function that did not exist for months, and its catch
+answered "none", which the panel showed as "No clip selected". Readers now return
+`ERR|...` for programming errors (ReferenceError, TypeError) and the panel shows it
+once in the status line, while still treating it as nothing selected.
+
+Not done: Fix colour still round-trips the sequence settings; a narrower setter has to
+be found in the live Premiere test. Nothing in this round ran in Premiere before release.
+
 ## 2026-12-11 — Plugin: Reel and Colour dialogs show the controls only with a clip selected
 
 Javier, testing landscape to reel: after converting, the dialog showed a full set of

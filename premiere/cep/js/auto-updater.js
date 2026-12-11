@@ -269,12 +269,6 @@ var AutoUpdater = (function () {
     return { kind: "none" };
   }
 
-  /* Drop a staged-but-unapplied download (user dismissed the update). */
-  function cancelPending(extRoot) {
-    if (!fs || !_paths(extRoot)) return;
-    _safeUnlink(_staged); _safeUnlink(_marker); _safeUnlink(_error);
-  }
-
   /* Verbose availability breakdown for the menu's diagnostics readout — which
      gate is failing, without attaching a debugger (DataViz pattern). */
   function diagnose(extRoot) {
@@ -296,6 +290,6 @@ var AutoUpdater = (function () {
   }
 
   return { available: available, isAvailable: isAvailable, download: download,
-           apply: apply, checkMarkers: checkMarkers, cancelPending: cancelPending,
+           apply: apply, checkMarkers: checkMarkers,
            diagnose: diagnose };
 })();

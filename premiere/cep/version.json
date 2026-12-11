@@ -1,7 +1,7 @@
 {
-  "version": "2026.0.56",
+  "version": "2026.0.57",
   "date": "2026-12-11",
-  "notes": "The location strip is smaller (place 38 px, date 27 px on every format) and its text is centred properly, with or without a date. Turn into a reel and Colour are simpler: one line of explanation, and the sliders appear once you click a clip. Colour now loads the selected clip's own values. All 28 templates rebuilt.",
+  "notes": "Clearer, shorter screens: less text in every dialog, plain wording, and one Done or Cancel button. Colour on the whole sequence now leaves OCHA graphics alone, and keyframed clips are reported instead of silently skipped. Many fixes for editing a selected graphic, razored clips and dialogs that could get stuck or cut off.",
   "downloadUrl": "https://github.com/UN-OCHA/quickvid_BDU/tree/main/premiere/cep",
-  "packageUrl": "https://raw.githubusercontent.com/UN-OCHA/quickvid_BDU/main/distribution/ocha_quickvid_plugin_download/ocha_quickvid_plugin.zxp?v=2026.0.56"
+  "packageUrl": "https://raw.githubusercontent.com/UN-OCHA/quickvid_BDU/main/distribution/ocha_quickvid_plugin_download/ocha_quickvid_plugin.zxp?v=2026.0.57"
 }

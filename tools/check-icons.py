@@ -64,6 +64,13 @@ def main():
         if paths and all(d in index for d in paths):
             ok += 1
             continue
+        # An icon drawn with <use href="#id"> has no path of its own: it is fine
+        # when the id is a <symbol> in this file. The symbol sits in an <svg> too,
+        # so its paths are checked by the lines above like any other icon.
+        uses = re.findall(r'<use\b[^>]*\bhref="#([^"]+)"', svg)
+        if uses and not paths and all(f'<symbol id="{u}"' in html for u in uses):
+            ok += 1
+            continue
         bad.append((html[: m.start()].count("\n") + 1, " ".join(sorted(classes)) or "(no class)"))
 
     if not quiet:

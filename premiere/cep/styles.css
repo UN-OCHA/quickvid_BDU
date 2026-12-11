@@ -20,6 +20,9 @@
   --border-default: rgba(255,255,255,0.08); --border-field: rgba(255,255,255,0.14);
   --accent: #009EDB; --accent-hover: #33B3E6; --accent-bg: rgba(0,158,219,0.15); --accent-text: #C5DFEF;
   --negative: #EC5B62; --negative-bg: rgba(236,91,98,0.12); --negative-border: rgba(236,91,98,0.22);
+  /* Red as a FILL under white text. --negative above is the dark theme's red for
+     TEXT (light, 3.4:1 under white); this one gives 4.7:1 in both themes. */
+  --negative-fill: #d7373f; --negative-fill-hover: #bf2f37;
   --positive: #2D9D78; --positive-bg: rgba(45,157,120,0.12); --positive-border: rgba(45,157,120,0.22);
   --notice: #E68619; --notice-bg: rgba(230,134,25,0.12); --notice-border: rgba(230,134,25,0.22);
   --field-bg: #161616;
@@ -55,9 +58,6 @@ body {
   background: var(--bg-header);
   border-bottom: 1px solid var(--border-default);
 }
-.hd__brand { display: flex; align-items: center; gap: var(--sp-100); min-width: 0; }
-.hd__mark { flex: 0 0 auto; display: block; }
-.hd__title { font-size: var(--fs-md); font-weight: var(--fw-semibold); white-space: nowrap; }
 .hd__spacer { flex: 1 1 auto; }
 .chip {
   font-size: 10px; font-weight: var(--fw-medium); color: var(--text-secondary);
@@ -98,7 +98,8 @@ body {
 .menu-ver-tag { font-size: 9px; font-weight: var(--fw-regular); color: var(--text-tertiary); text-transform: none; letter-spacing: 0; }
 .menu-info-text { font-size: var(--fs-xs); color: var(--text-secondary); line-height: 1.5; overflow-wrap: anywhere; }
 .menu-info-text strong { color: var(--text-primary); }
-.menu-info-text a { color: var(--accent); text-decoration: none; cursor: pointer; }
+/* Each link sits on its own line: a block of its own, 24px tall to click. */
+.menu-info-text a { color: var(--accent); text-decoration: none; cursor: pointer; display: inline-block; min-height: 24px; line-height: 24px; }
 .menu-info-text a:hover { text-decoration: underline; }
 .menu-divider { border-top: 1px solid var(--border-default); margin: var(--sp-75) 0; }
 .menu-theme-row { display: flex; align-items: center; justify-content: space-between; padding: var(--sp-100) var(--sp-200); }
@@ -118,7 +119,7 @@ body {
 .menu-donate-link {
   display: inline-flex; align-items: center; gap: 4px;
   font-size: var(--fs-xs); font-weight: var(--fw-semibold); color: var(--accent);
-  text-decoration: none; cursor: pointer;
+  text-decoration: none; cursor: pointer; min-height: 24px;
 }
 .menu-donate-link svg { fill: #ed1847; flex-shrink: 0; }   /* OCHA red heart */
 .menu-donate-link:hover { text-decoration: underline; }
@@ -130,7 +131,6 @@ body {
   background: var(--bg-layer-2); border-radius: var(--r-sm);
   white-space: pre-wrap; word-break: break-all;
 }
-.menu-diag[hidden] { display: none; }
 
 /* ---------- section tabs ---------- */
 .tabs { display: flex; background: var(--bg-header); border-bottom: 1px solid var(--border-default); }
@@ -167,9 +167,12 @@ body {
   font: inherit; font-weight: var(--fw-semibold); cursor: pointer;
 }
 .edit-banner__btn:hover { background: rgba(255,255,255,.28); }
-.edit-banner[hidden] { display: none; }         /* author display:flex would beat the UA [hidden] */
 /* accent ring on the app frame while editing */
 .app.is-editing { box-shadow: inset 0 0 0 2px var(--accent); }
+/* While a selected clip is being edited every field writes to it live, so what
+   only concerns the NEXT Add goes: the Add button, the Track row, its hint, and
+   the "select a clip to edit it" notes (the banner already says it). */
+.app.is-editing #add, .app.is-editing .add-only, .app.is-editing .note--pick { display: none; }
 .sec-hint { color: var(--text-tertiary); font-size: 10px; line-height: 1.5; margin: var(--sp-100) 0 0; }
 .sec-hint strong { color: var(--text-secondary); }
 
@@ -192,7 +195,9 @@ body {
 
 /* ---------- status bar (shared, below body) ---------- */
 .statusbar { padding: 0 var(--sp-200) var(--sp-200); background: var(--bg-header); }
-.statusbar:empty { display: none; }
+/* No message, no band: show()/hideStatus() toggle this (the padding alone was an
+   empty 12px strip). A class, not :has(), which older CEP Chromium lacks. */
+.statusbar.is-empty { display: none; }
 
 /* ---------- element cards (same look as the Toolbox tiles) ---------- */
 /* All five tiles on ONE compact row (was 3-over-2). Tight gap + small icon + a
@@ -235,14 +240,6 @@ body {
 .fld input { width: 100%; padding: var(--sp-100) var(--sp-150); }
 .fld input:focus, .adj-num:focus { border-color: var(--accent); }
 .fld input::placeholder { color: var(--text-tertiary); }
-.fld__area {
-  width: 100%; padding: var(--sp-100) var(--sp-150); resize: vertical; min-height: 56px;
-  background: var(--field-bg); border: 1px solid var(--border-field); border-radius: var(--r-md);
-  color: var(--text-primary); font: inherit; line-height: 1.35; outline: none;
-  transition: border-color var(--dur-2) var(--ease);
-}
-.fld__area:focus { border-color: var(--accent); }
-.fld__area::placeholder { color: var(--text-tertiary); }
 
 /* ---------- toggle switch (replaces the old checkboxes) ----------
    The <input type=checkbox> stays (the JS still reads .checked); it's just visually
@@ -250,7 +247,9 @@ body {
 .opt-check {
   display: flex; align-items: center; gap: var(--sp-150); font-size: var(--fs-sm);
   margin: var(--sp-200) 0; cursor: pointer;    /* standard breathing room around toggles */
+  min-height: 24px;                            /* minimum click target */
 }
+.opt-check.is-disabled { opacity: .55; cursor: default; }   /* its input is disabled (paneGates) */
 .opt-check input { position: absolute; opacity: 0; width: 0; height: 0; }
 .opt-check .switch {
   /* 48px, not 42: "OFF" is absolutely-positioned and grows leftward, so a narrow
@@ -286,9 +285,7 @@ body {
   padding: var(--sp-100) var(--sp-150) var(--sp-150);
   margin: var(--sp-100) 0 var(--sp-200) var(--sp-150);
 }
-.seg-sub[hidden] { display: none; }
 .seg-sub .seg { margin: 0; }
-.seg-sub__hint { margin: 0; font-size: var(--fs-xs); line-height: 1.45; color: var(--text-secondary); }
 
 /* The `hidden` attribute must always win. The UA sheet's [hidden]{display:none}
    loses to ANY author display rule, so `el.hidden = true` silently did nothing on
@@ -306,11 +303,9 @@ body {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(78px, 1fr));
   gap: var(--sp-75); margin: var(--sp-200) 0;
 }
-.seg__label { grid-column: 1 / -1; }
-.seg__opt { width: 100%; justify-content: center; }
-.seg__label { font-size: 10px; font-weight: var(--fw-semibold); color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.4px; }
+.seg__label { grid-column: 1 / -1; font-size: 10px; font-weight: var(--fw-semibold); color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.4px; }
 .seg__opt {
-  display: inline-flex; align-items: center; gap: 5px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px; width: 100%;
   background: var(--bg-layer-1); border: 1px solid var(--border-field); border-radius: var(--r-md);
   color: var(--text-primary); font: var(--fw-medium) var(--fs-xs) var(--font-sans); padding: 5px 10px; cursor: pointer;
 }
@@ -322,21 +317,12 @@ body {
 .note strong { color: var(--text-primary); }
 
 /* ---------- captions ---------- */
-.captions { border-top: 1px solid var(--border-default); margin-top: var(--sp-150); padding-top: var(--sp-150); }
-.cap-head {
-  font-size: 10px; font-weight: var(--fw-semibold); color: var(--text-secondary);
-  text-transform: uppercase; letter-spacing: 0.4px; margin-bottom: var(--sp-100);
-}
-.cap-steps { margin: 0 0 var(--sp-100); padding-left: 16px; color: var(--text-secondary); font-size: 11px; line-height: 1.6; }
-.cap-steps li { margin-bottom: 2px; }
-.cap-steps strong { color: var(--text-primary); }
 .btn-secondary {
   background: var(--bg-hover); color: var(--text-primary); border: 1px solid var(--border-field);
   padding: var(--sp-100) var(--sp-200); font-size: var(--fs-sm);
 }
 .btn-secondary:hover { background: var(--bg-active); }
 .btn-secondary:active { transform: scale(0.97); }
-.cap-hint { color: var(--text-tertiary); font-size: 10px; line-height: 1.5; margin: var(--sp-100) 0 0; }
 
 /* ---------- size & position (collapsed accordion) ---------- */
 /* Position = second-level settings, visually its OWN card: layer-2 background
@@ -362,20 +348,20 @@ body {
 }
 .adj-toggle {
   display: flex; align-items: center; gap: var(--sp-100); width: 100%;
-  background: none; border: 0; cursor: pointer; padding: var(--sp-75) 0;
+  background: none; border: 0; cursor: pointer; padding: var(--sp-75) 0; min-height: 24px;
   color: var(--text-secondary); font: var(--fw-semibold) var(--fs-sm) var(--font-sans);
 }
 .adj-toggle:hover { color: var(--text-primary); }
 .adj-toggle__label { flex: 1 1 auto; text-align: left; }
-.adj-chev { width: 12px; height: 12px; flex: 0 0 auto; transition: transform var(--dur-2) var(--ease); }
-.adj-toggle[aria-expanded="true"] .adj-chev { transform: rotate(90deg); }
+/* The icon is a chevron pointing DOWN: turned to point right while collapsed. */
+.adj-chev { width: 12px; height: 12px; flex: 0 0 auto; transform: rotate(-90deg); transition: transform var(--dur-2) var(--ease); }
+.adj-toggle[aria-expanded="true"] .adj-chev { transform: none; }
 .adj-tag {
   font-size: 9px; font-weight: var(--fw-bold); text-transform: uppercase; letter-spacing: 0.5px;
   color: var(--notice); background: var(--notice-bg); border: 1px solid var(--notice-border);
   border-radius: var(--r-full); padding: 1px 7px;
 }
 .adj-body { padding-top: var(--sp-100); }
-.adj-body[hidden] { display: none; }
 /* .adj-warn is gone: it repeated the pill's message inside the panel. The pill
    ("use with care") carries it once. Kept out of the stylesheet deliberately so a
    stray element can't reappear silently styled. */
@@ -386,22 +372,14 @@ body {
   color: var(--text-secondary); margin: 0 0 var(--sp-75);
 }
 .adj-row + .adj-group, #adj-font-wrap .adj-group { margin-top: var(--sp-150); }
-#adj-font-wrap[hidden] { display: none; }
 /* The font <select> reuses .track-sel (the Track dropdown's style) - one select
    style in the panel, styled once. Its first cut was a bespoke .adj-sel built on
    tokens that DO NOT EXIST here (--bg-input, --border): the background declaration
    was invalid, the control painted its native light face, and in dark mode that
    meant white text on a white box. Reuse the proven class; never invent tokens. */
-.adj-reset {
-  display: inline-flex; align-items: center; gap: 4px; margin-top: var(--sp-50);
-  background: none; border: 0; color: var(--accent);
-  font: var(--fw-medium) 10px var(--font-sans); cursor: pointer; padding: 0;
-}
-.adj-reset svg { width: 11px; height: 11px; }
-.adj-reset:hover { color: var(--accent-hover); }
 .adj-row { display: flex; align-items: center; gap: var(--sp-100); margin-bottom: var(--sp-100); }
 .adj-row__reset {
-  width: 20px; height: 20px; flex: 0 0 auto; padding: 3px; display: inline-flex;
+  width: 24px; height: 24px; flex: 0 0 auto; padding: 5px; display: inline-flex;   /* 24px = minimum click target */
   align-items: center; justify-content: center; background: none; border: 0;
   color: var(--text-tertiary); cursor: pointer; border-radius: var(--r-sm);
   transition: color var(--dur-2) var(--ease), background var(--dur-2) var(--ease);
@@ -413,16 +391,18 @@ body {
 .adj-num { width: 52px; min-width: 52px; flex: 0 0 52px; padding: var(--sp-75) 5px; text-align: right; }
 /* ±1px nudge arrows hugging the slider ends (0.42 position rework) */
 .adj-arrow {
-  flex: 0 0 16px; width: 16px; height: 20px; padding: 0;
+  flex: 0 0 20px; width: 20px; height: 24px; padding: 0; position: relative;
   border: none; background: none; color: var(--text-tertiary);
   font-size: 14px; line-height: 1; cursor: pointer; border-radius: 3px;
 }
+/* 24px click target without taking 8px more from the slider: the extra 2px each
+   side falls in the row's gap. */
+.adj-arrow::after { content: ""; position: absolute; top: 0; bottom: 0; left: -2px; right: -2px; }
 .adj-arrow:hover { color: var(--accent); background: var(--bg-hover); }
 .adj-arrow:active { transform: translateY(1px); }
 .adj-u { width: 16px; flex: 0 0 auto; font-size: 10px; color: var(--text-tertiary); }
 
 /* ---------- footer ---------- */
-.ft { padding: var(--sp-200); border-top: 1px solid var(--border-default); background: var(--bg-header); }
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-75);
   font: var(--fw-medium) var(--fs-sm) var(--font-sans); letter-spacing: 0.2px;
@@ -440,9 +420,6 @@ body {
 .status--warn { background: var(--notice-bg);   border: 1px solid var(--notice-border);   color: var(--notice); }
 .status--err  { background: var(--negative-bg); border: 1px solid var(--negative-border); color: var(--negative); }
 
-.ft__hint { color: var(--text-tertiary); font-size: 10px; margin: var(--sp-100) 0 0; line-height: 1.5; }
-.ft__hint strong { color: var(--text-secondary); }
-
 ::-webkit-scrollbar { width: 10px; }
 ::-webkit-scrollbar-thumb { background: #555; border-radius: 5px; border: 2px solid transparent; background-clip: content-box; }
 ::-webkit-scrollbar-thumb:hover { background: #777; background-clip: content-box; }
@@ -453,11 +430,10 @@ body {
   background: var(--accent-bg); color: var(--accent); border-bottom: 1px solid var(--accent);
   padding: 5px var(--sp-150); font-size: var(--fs-xs); font-weight: var(--fw-medium);
 }
-#update-banner[hidden] { display: none; }
 .update-link { display: flex; align-items: center; justify-content: center; gap: 5px; flex: 1; cursor: pointer; }
 .update-link u, .update-link strong { color: var(--accent); }
 .update-link:hover u { text-decoration: none; }
-.update-dismiss { background: none; border: 0; color: var(--accent); cursor: pointer; font-size: 15px; line-height: 1; padding: 0 4px; flex-shrink: 0; }
+.update-dismiss { background: none; border: 0; color: var(--accent); cursor: pointer; font-size: 15px; line-height: 1; padding: 0 4px; flex-shrink: 0; min-width: 24px; min-height: 24px; }
 .update-dismiss:hover { color: var(--text-primary); }
 
 /* ---------- Beta banner (pinned bottom, last child of the .app flex column) ---------- */
@@ -472,13 +448,17 @@ body {
 
 /* ---------- Toolbox modal ---------- */
 .modal { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: var(--sp-300); }
-.modal[hidden] { display: none; }
 .modal-scrim { position: absolute; inset: 0; background: rgba(0,0,0,0.55); backdrop-filter: blur(1px); }
 .modal-box {
-  position: relative; width: 100%; max-width: 340px;
+  /* Never taller than the panel: a docked panel can be short, and a dialog that
+     ran off the bottom took its own Done button with it. It scrolls instead. */
+  position: relative; width: 100%; max-width: 340px; max-height: 100%; overflow-y: auto;
   background: var(--bg-layer-1); border: 1px solid var(--border-default);
   border-radius: var(--r-lg); box-shadow: var(--elev-2); padding: var(--sp-300);
 }
+.modal-box:focus { outline: none; }      /* focused on open so Tab starts inside; the box is not a control */
+/* Icons defined once and drawn with <use> (see the top of index.html). */
+.svg-sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 .modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-100); margin-bottom: var(--sp-100); }
 .modal-title { font-size: var(--fs-md); font-weight: var(--fw-semibold); color: var(--text-primary); }
 .modal-x {
@@ -502,9 +482,8 @@ body {
   background: var(--bg-layer-2); border: 1px solid var(--border-default);
   border-radius: var(--r-md); padding: var(--sp-150); margin: 0 0 var(--sp-200);
 }
-.modal-settings[hidden] { display: none; }
 .modal-settings .seg { margin: 0; flex-wrap: wrap; }
-.modal-settings .adj-row { margin-bottom: 0; }
+.modal-settings .adj-row { margin: var(--sp-150) 0 0; }
 
 /* a tile used inline inside a pane (not the 3-up Toolbox grid) */
 
@@ -513,27 +492,18 @@ body {
   background: var(--bg-layer-2); border: 1px solid var(--border-default);
   border-radius: var(--r-md); padding: var(--sp-100) var(--sp-150); margin: 0 0 var(--sp-200);
 }
-.modal-info[hidden] { display: none; }
 .modal-info.is-err { color: var(--notice); background: var(--notice-bg); border-color: var(--notice-border); }
 .modal-result {
   font-size: var(--fs-sm); line-height: 1.5; border-radius: var(--r-md);
   padding: var(--sp-100) var(--sp-150); margin: 0 0 var(--sp-200); user-select: text;
 }
-.modal-result[hidden] { display: none; }
 .modal-result.is-ok { background: var(--positive-bg); border: 1px solid var(--positive-border); color: var(--text-primary); }
 .modal-result.is-err { background: var(--negative-bg); border: 1px solid var(--negative-border); color: var(--text-primary); }
 .modal-result.is-run { background: var(--accent-bg); color: var(--text-primary); }
 .modal-foot { display: flex; gap: var(--sp-100); justify-content: flex-end; }
 .btn--inline { width: auto; }
-.btn-primary.is-danger { background: var(--negative); color: #fff; }
-.btn-primary.is-danger:hover:not(:disabled) { background: #d94a51; }
-
-/* CTA while bound to a selected clip — it updates that clip instead of adding a
-   new one, so it must not look like the normal Add action. */
-.btn-primary.is-editing {
-  background: var(--bg-layer-1); color: var(--accent);
-  border: 1px solid var(--accent);
-}
+.btn-primary.is-danger { background: var(--negative-fill); color: #fff; }
+.btn-primary.is-danger:hover:not(:disabled) { background: var(--negative-fill-hover); }
 
 /* Captioning steps, on the Captions tab itself — the walkthrough used to be buried
    in the install dialog, where you only saw it if you opened the thing you'd already
@@ -544,10 +514,11 @@ body {
 }
 .cap-steps li { margin-bottom: var(--sp-100); }
 .cap-steps li::marker { color: var(--accent); font-weight: var(--fw-medium); }
+.cap-steps strong { color: var(--text-primary); }
 
 /* Update banner action — the one thing in the banner you can click. */
 .update-now {
-  flex: 0 0 auto; margin-left: auto; padding: 2px 10px;
+  flex: 0 0 auto; margin-left: auto; padding: 2px 10px; min-height: 24px;
   background: var(--accent); color: #fff; border: 0; border-radius: var(--r-sm);
   font: inherit; font-size: var(--fs-xs); font-weight: var(--fw-medium); cursor: pointer;
 }
@@ -563,15 +534,7 @@ body {
   background: var(--notice-bg); border-bottom: 1px solid var(--notice-border);
   color: var(--notice); font-size: var(--fs-xs); line-height: 1.35;
 }
-#color-banner[hidden] { display: none; }
 .color-banner__txt { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; }
-/* the swatch pair inside the Fix colour modal - shows the problem, not just words */
-.cs-swatches { display: flex; gap: var(--sp-150); margin: var(--sp-150) 0; }
-.cs-swatch { flex: 1 1 0; text-align: center; font-size: var(--fs-xs); color: var(--text-secondary); }
-.cs-swatch i {
-  display: block; height: 46px; border-radius: var(--r-sm);
-  border: 1px solid var(--border-default); margin-bottom: 4px;
-}
 
 /* track picker under the CTA - "Automatic" is the default and is what almost
    everyone should use; the list exists for the odd shot that needs a specific
@@ -594,15 +557,11 @@ body {
   background: var(--accent-bg); border: 1px solid var(--accent);
   border-radius: var(--r-md);
 }
-.modal-editing[hidden] { display: none; }
 
-/* Compact swatch pair: it is a reminder of what "washed out" looks like, not a
-   figure. The full-size version pushed the sliders off a docked panel. */
-.cs-swatches--sm { gap: var(--sp-100); margin: var(--sp-100) 0; }
-.cs-swatches--sm .cs-swatch { font-size: 10px; }
-.cs-swatches--sm .cs-swatch i { height: 14px; }
 /* Tighter rows inside the colour panel - four sliders plus two segmented rows
    have to fit without the modal scrolling. */
+/* Colour hides the status line, so the block itself keeps clear of the footer. */
+#modal-colour { margin-bottom: var(--sp-200); }
 #modal-colour .adj-row { margin-bottom: var(--sp-75); }
 #modal-colour .adj-group { margin-bottom: var(--sp-50); }
 #modal-colour .seg { margin-bottom: var(--sp-100); }
@@ -624,7 +583,6 @@ body {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .col-clip.is-on { color: var(--accent-text); background: var(--accent-bg); border-color: var(--accent); }
-.col-clip[hidden] { display: none; }
 .col-foot { display: flex; align-items: center; gap: var(--sp-100); margin-top: var(--sp-100); }
 .col-foot .sec-hint { margin: 0; flex: 1 1 auto; }
 .col-reset { flex: 0 0 auto; }
@@ -672,6 +630,7 @@ body {
   display: flex; align-items: center; gap: var(--sp-100);
   padding: var(--sp-75) var(--sp-100); border-radius: var(--r-sm);
   font-size: var(--fs-xs); color: var(--text-primary);
+  min-height: 24px; cursor: pointer;      /* the whole row is the checkbox's label */
 }
 .modal-list__row:hover { background: var(--bg-hover); }
 .modal-list__row input { flex: 0 0 auto; accent-color: var(--accent); }

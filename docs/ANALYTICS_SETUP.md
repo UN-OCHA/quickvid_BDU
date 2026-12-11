@@ -16,7 +16,7 @@ Three values per ping, and nothing else:
 |---|---|---|
 | `v` — panel version | `0.27.0` | shows how fast people take updates |
 | `e` — event | `open:mac`, `add:lt:reels`, `gradient:bottom`, `tool:reel` | which features are used |
-| `loc` — approximate location | `Geneva, Switzerland` | city/country from the IP, nothing finer |
+| `loc` — time zone | `Europe/Madrid` | the computer's time zone, read locally; no IP lookup |
 
 **Never sent:** typed text, names, job titles, project or sequence names, file
 paths, or anything from the video. There is no user id — pings can't be tied to a
@@ -102,7 +102,6 @@ Until that redeploy happens, web-app pings still arrive but the old code ignores
 `browser/analytics.js`. Differences from the panel's copy:
 
 - an `<img>` beacon rather than `XMLHttpRequest` (no CORS preflight to fail);
-- location is the browser's **time zone**, not a geo lookup;
 - a user-facing **opt-out** — footer → *Privacy* → "Don't send anything at all",
   stored in `localStorage` under `quickvid.analytics.off`.
 
