@@ -1,7 +1,10 @@
-# Heavy media & real footage — NEVER publish
-references/
+# Everything that is NOT code lives in ONE local-only folder: real video jobs,
+# test renders, reference footage, temp files, the plugin tutorials' working files.
+# Put new non-code work there and it can never be pushed by accident.
+local_only/
+
+# Heavy media — NEVER publish
 app/workspace/
-finish_tests/
 scratch/
 *.mp4
 *.mov
@@ -27,10 +30,6 @@ node_modules/
 .DS_Store
 Thumbs.db
 *.log
-
-# Real video jobs & scratch working area — local only, never publish
-video_editing/
-temp/
 
 # stray dir if a test ever leaves the literal string unexpanded
 $SB/

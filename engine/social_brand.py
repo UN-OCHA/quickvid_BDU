@@ -267,7 +267,7 @@ def render(spec: dict, log=print) -> str:
         g = PIN.build({"place": p["place"], "date": p["date"], "icon": p["icon"],
                        "color": p["color"], "hold": PIN.hold_for(p["duration"]),
                        "in": p["start"], "rtl": rtl},
-                      canvas_h=H, orient=LT.orient_of(W, H))
+                      canvas_h=H, orient=LT.orient_of(W, H), canvas_w=W)
         g["dir"] = os.path.join(work, f"pin{i}")
         PIN.render_seq(g, fps, g["dir"])
         pin_gs.append(g)

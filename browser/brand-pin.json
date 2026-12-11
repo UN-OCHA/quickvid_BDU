@@ -1,5 +1,5 @@
 {
-  "_comment": "OCHA pin locator (location strip) — SINGLE SOURCE OF TRUTH for the numbers. Consumed by engine/pin_locator.py (both Titles & branding and statement clips). Layout: a map-pin icon left of a UN-blue rectangle with two white text lines (top = place, Raleway ExtraBold; bottom = date, Raleway Medium). Top-left placement. Motion mirrors the lower third's language (no fade; left-anchored wipe; staggered lines; cubic ease) plus a bottom-anchored scale-rebound for the pin. Change the look here; drawing logic lives in engine/pin_locator.py.",
+  "_comment": "OCHA pin locator (location strip) — SINGLE SOURCE OF TRUTH for the numbers. Consumed by engine/pin_locator.py (both Titles & branding and statement clips). Layout: a map-pin icon left of a UN-blue rectangle with two white text lines (top = place, Raleway ExtraBold; bottom = date, Raleway Medium). Top-left placement. Motion mirrors the lower third's language (no fade; left-anchored wipe; staggered lines; cubic ease) plus a bottom-anchored scale-rebound for the pin. SIZE (2026-12-09): line1_short_ratio multiplies the canvas SHORT SIDE, like the lower third, so the place line is 38px and the date 27px on every 1080 format (was 54/37/46 by format; Javier approved 70% of the reel size). Change the look here; drawing logic lives in engine/pin_locator.py.",
   "timing": {
     "pin_in": 0.42,
     "line1_delay": 0.18,
@@ -14,7 +14,7 @@
     "pin_overshoot": 0.9
   },
   "geometry": {
-    "line1_ratio": { "portrait": 0.0281, "square": 0.0344, "landscape": 0.0430 },
+    "line1_short_ratio": 0.0352,
     "line2_scale": 0.70,
     "pad_x": 0.66,
     "pad_y": 0.40,

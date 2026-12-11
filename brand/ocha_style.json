@@ -1,5 +1,5 @@
 {
-  "source": "OCHA Editorial Style Guide, 3rd edition — OCHA Reporting Unit, New York, September 2015 (references/OCHAEditorialStyleGuide3.pdf)",
+  "source": "OCHA Editorial Style Guide, 3rd edition — OCHA Reporting Unit, New York, September 2015 (local_only/references/OCHAEditorialStyleGuide3.pdf)",
   "scope": "Applied to the Whisper transcript (segment text AND word tokens, kept in sync) and summarised into the AI prompt. SPELLING, CAPITALIZATION and HYPHENATION only — this never changes which words were spoken, never reorders them, and never rewrites a sentence.",
   "review": "This list is data, not code. Add, edit or delete an entry and it takes effect on the next transcription — no code change. `page` is the printed page in the PDF, so any entry can be checked against the guide.",
 

@@ -55,7 +55,7 @@ offers 2-3 looks to pick from.
 **Approach:** deterministic grade applied to the base video BEFORE overlays —
 `eq`/`curves`/`colorbalance` params or a `.cube` LUT (`lut3d`). Add a `looks`
 block to `brand.json` (named presets); ship ONE good default tuned toward the
-reference (`references/.../assets/example CLEAN.mp4`). Extend the instruction
+reference (`local_only/references/.../assets/example CLEAN.mp4`). Extend the instruction
 contract with an additive `"look": "<name>"` field; UI picker later.
 **Effort:** small (one look) → medium (curated set + picker).
 

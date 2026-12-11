@@ -111,7 +111,7 @@ def profile(W, H):
     if r > 1.25:                                     # 16:9-ish landscape
         return {"orient": "landscape", "cap_clear": LT_CAP_CLEAR["landscape"],
                 # right=.06 (not .045 like left/LT) — matches the bug's real-world
-                # margin in references/videos/HNPW2026_USG_remarks.mp4 (measured ~6.6%);
+                # margin in local_only/references/videos/HNPW2026_USG_remarks.mp4 (measured ~6.6%);
                 # "right"/"top" here are consumed only by the bug, not by LT placement.
                 "safe": {"top": .06, "bottom": .09, "left": .045, "right": .06}}
     if r < 0.85:                                     # 9:16 / 4:5 portrait
@@ -212,7 +212,8 @@ def run(spec, bitrate=12.0):
         seqdir = os.path.join(tmp, f"pin{i}")
         r = pin_locator.render(pin["place"], pin["date"], H, fps,
                                pin_locator.hold_for(pin["duration"]), seqdir,
-                               icon=pin["icon"], color=pin["color"], orient=prof["orient"], rtl=rtl)
+                               icon=pin["icon"], color=pin["color"], orient=prof["orient"], rtl=rtl,
+                               canvas_w=W)
         pad = r.get("pad", 0)                             # undo the anti-crop headroom (bleeds into the safe margin)
         # RTL: the strip takes the top-RIGHT (and the bug moves to the left)
         px = max(0, (W - round(prof["safe"]["right"] * W) - r["W"] + pad) if rtl

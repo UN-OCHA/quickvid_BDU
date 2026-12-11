@@ -21,7 +21,7 @@ BRAND_JSON = os.path.join(ROOT, "brand", "brand.json")
 COLOR = ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]
 
 # Corner watermark ("bug") height as a fraction of frame height. Sized to a real
-# reference (references/videos/HNPW2026_USG_remarks.mp4, measured ~6.67%); bigger
+# reference (local_only/references/videos/HNPW2026_USG_remarks.mp4, measured ~6.67%); bigger
 # than the ending logo's because it must read as a persistent mark, not a
 # closing beat.
 BUG_HEIGHT_FRAC = 0.065

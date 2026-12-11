@@ -36,6 +36,9 @@ logbook). This file is just the map + standing rules.
   setup + PDF guide colleagues install from. Built by `tools/build-panel-package.sh`.
 
 ## Standing rules (these have bitten us — see decisions.md)
+- **Non-code work lives in `local_only/`** (git-ignored as a whole): real video jobs,
+  test renders, reference footage, temp files, the plugin tutorials. The repo is
+  public, so never create a new top-level folder for non-code work: put it there.
 - **Lay UI out with a GRID and real margins — web app AND plugin.** Never stack
   loose flex rows and hope. Whenever there are 2+ choices that each need a line of
   explanation, use the option-card grid (`.opt-grid` / `.opt-card` /

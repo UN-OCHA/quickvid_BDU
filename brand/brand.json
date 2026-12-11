@@ -60,7 +60,7 @@
     "fade_out_seconds": 0.6,
     "background": "#000000"
   },
-  "_looks_note": "Color/lighting grades applied to the FOOTAGE before overlays, to unify clips. `default` is used unless the instruction sets `look`. Values are ffmpeg filter chains; tune toward references/.../assets/example CLEAN.mp4. UI will later expose these as 2-3 picks.",
+  "_looks_note": "Color/lighting grades applied to the FOOTAGE before overlays, to unify clips. `default` is used unless the instruction sets `look`. Values are ffmpeg filter chains; tune toward local_only/references/.../assets/example CLEAN.mp4. UI will later expose these as 2-3 picks.",
   "looks": {
     "default": "broadcast",
     "presets": {

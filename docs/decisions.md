@@ -3,6 +3,71 @@
 Decisions locked during the build, with the reasoning, so the next person
 (or future me) doesn't relitigate them. Append-only.
 
+## 2026-12-11 — Plugin: Reel and Colour dialogs show the controls only with a clip selected
+
+Javier, testing landscape to reel: after converting, the dialog showed a full set of
+framing sliders that act on nothing (no shot selected), three bullets explaining a tool
+he had just used, a slider hint, an undo warning, a status box and a result box, and
+said "select a shot" three times. "Nobody is going to read all that."
+
+**Rule now, both dialogs:** controls that act on a SELECTED clip are replaced by one
+instruction line ("Click a shot / clip in the timeline...") until a clip is selected
+(`reelGate()`, `colGate()`; gates on plain wrappers). Colour's "Whole sequence" scope
+always shows them. Intros are one line. Hints that only matter mid-task moved to
+tooltips (Pan, Zoom, and the undo warning on the reset buttons).
+
+**Reel after converting:** the dialog becomes "Adapt clips to frame" (the tile's name),
+drops the intro and status line, hides the Run button instead of greying it to
+"Already a reel", and its one button reads Done. The result line no longer repeats how
+to reframe. Colour's only button reads Close (changes apply live).
+
+**Found by the pre-release review, fixed in 2026.0.56.** `ochaReadColour()` called
+`ochaSelectedClipAny()`, which did not exist anywhere: the ReferenceError was swallowed by
+its own catch, so Colour ALWAYS read "No clip selected" and never loaded a clip's values.
+Harmless-looking before (the sliders still wrote), fatal with the new gate (the sliders
+would never appear). The function now exists, with the same selection rule as
+`ochaApplyColour`. RULE: a `catch` that returns the "nothing selected" answer hides a
+missing function for months; `check_host_loads.jsx` only proves the file parses.
+Also: `loadInfo()` ignores a reply for a tool that is no longer the open one, and the reel
+dialog re-reads its footer when the active sequence flips between reel and not-reel.
+
+## 2026-12-09 — Location strip: smaller (38/27 on every format) and centred by CAPITAL height
+
+From the Somalia reel (Gemma Connell): a place-only pin, "Kismayo, Somalia", had its text
+visibly low in the box. Measured on the rendered frame: 28px of blue above the capitals, 4px
+below the descenders, on an 84px box.
+
+**Cause.** `svg()` put each line at the middle of the font's LINE BOX
+(`dominant-baseline="central"` at `pady + s1/2`). Raleway's line box is not centred on its
+letters, so the line sat about 7px low. The two-line pin had the same fault on the place
+line; the date line hid it.
+
+**The plugin was wrong differently.** The MOGRT centred the MEASURED glyph box
+(`sourceRectAtTime`). That does not sink, but any descender (y, g, a comma) pulls the line
+UP, so "Gaza" and "Kismayo, Somalia" sat at different heights.
+
+**Rule now (Javier picked it from stills, option 3 of 3).** Each line is centred in its own
+band by CAPITAL height: baseline = band centre + cap height / 2. One number, one function:
+`pin_locator.cap_ratio(weight)` (Raleway ExtraBold and Medium, about 0.71 of the size).
+`make_assets.py` imports it and bakes `pin.cap_ratio` into the AE builder, so the template
+uses the same value. Arabic has no capitals, so `_baseline()` centres its real ink instead.
+Box and pin sizes are unchanged; only the text moves (place up about 7px at s1=54).
+
+**Tests.** `tests/test_pin_locator.py` checks rendered pixels: capitals have equal blue above
+and below (place-only, both bands of the two-line pin, icon off, RTL, three formats) and a
+descender does not move the line. First tests in the repo; run with the repo's `.venv`.
+
+**Size, same day.** On the same reel Javier found the pin too big: the place line was 54px,
+the size of the lower third's NAME. He tried 100/80/75/70/65/60/50% on the real render and
+approved 70%: place 38px, date 27px. Asked whether that is for reels only, he chose "on every
+format". So `line1_ratio` (a per-orientation ratio of the HEIGHT: 54 on reels, 37 on square,
+46 on 16:9) is replaced by `line1_short_ratio: 0.0352` of the SHORT side, the lower third's
+rule. `build()`/`render()` take `canvas_w`; both callers pass it; the AE builder uses
+`Math.min(W, H)`. Square grows by a pixel (37 to 38), reels and 16:9 shrink. A job still
+cannot set its own pin size (`specs()` drops `line1_size`): the standard is the standard.
+
+**Not done:** the lower third centres its text its own way and was not touched.
+
 ## 2026-11-11 — Web app 2026.0.41: ending logo centred or top right; LT + captions lower on 16:9 and square
 
 From Javier's notes on Joel's two Ramunion Rescue Brigade messages (Sarah Muscroft, Sebastian

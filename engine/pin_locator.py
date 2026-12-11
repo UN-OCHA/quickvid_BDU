@@ -20,6 +20,7 @@ Motion (locked, mirrors the lower third's language — see engine/lower_third.py
   * cubic ease-in-out on the wipes; back-ease-out (overshoot) on the pin scale-in.
 """
 import argparse
+import functools
 import json
 import math
 import os
@@ -110,13 +111,45 @@ def _mw(text, weight, size):
     return ImageFont.truetype(_font_for(text, weight, FONTS[weight]), size).getbbox(text)[2]
 
 
-def build(lt, canvas_h=None, orient="portrait"):
+@functools.lru_cache(maxsize=None)          # svg() runs once per frame: load the font once
+def cap_ratio(weight):
+    """Cap height of the brand face as a fraction of the font size (Raleway: ~0.71).
+    The ONE number both surfaces centre text with: svg() here, and the Premiere
+    template via make_assets.py, which bakes this same value."""
+    t = ImageFont.truetype(FONTS[weight], 1000).getbbox("H", anchor="ls")[1]
+    return -t / 1000.0
+
+
+def _baseline(text, weight, size, band_top, band_h):
+    """Baseline y that puts the line optically centred in its band.
+    Latin: centre the CAPITAL height, so descenders (y, g, comma) never push the
+    line up and the font's line box never pushes it down (that put the place
+    28px from the top and 4px from the bottom of an 84px box). Arabic has no
+    capitals, so its real ink is centred instead."""
+    mid = band_top + band_h / 2.0
+    if _has_arabic(text):
+        f = ImageFont.truetype(_font_for(text, weight, FONTS[weight]), size)
+        _, t, _, bt = f.getbbox(text, anchor="ls")
+        return mid - (t + bt) / 2.0
+    return mid + cap_ratio(weight) * size / 2.0
+
+
+def build(lt, canvas_h=None, orient="portrait", canvas_w=None):
     """Geometry for one pin locator. `lt` keys: place, date, icon (bool),
-    color ("red"|"blue"), hold, in. size = line1_ratio·canvas (px)."""
+    color ("red"|"blue"), hold, in, line1_size? (explicit px).
+
+    Size tracks the canvas SHORT SIDE (line1_short_ratio), the same rule as the
+    lower third: 38px place / 27px date on every 1080 format. `orient` no longer
+    affects sizing; it is kept because callers still pass it."""
     place = (lt.get("place") or "").strip()
     date = (lt.get("date") or "").strip()
     icon_on = lt.get("icon", True)
-    s1 = lt.get("line1_size") or max(16, round(canvas_h * _G["line1_ratio"][orient])) if canvas_h else 54
+    # BOTH sides or neither: with only the height, a portrait canvas would size
+    # off 1920 instead of 1080 and come out 1.8x too big, silently.
+    if bool(canvas_w) != bool(canvas_h):
+        raise ValueError("pin_locator.build needs canvas_w AND canvas_h (size tracks the short side)")
+    short = min(canvas_w, canvas_h) if canvas_w else None
+    s1 = lt.get("line1_size") or (max(16, round(short * _G["line1_short_ratio"])) if short else 38)
     s2 = max(12, round(s1 * _G["line2_scale"]))
     padx, pady = round(s1 * _G["pad_x"]), round(s1 * _G["pad_y"])
     gap = round(s1 * _G["line_gap"])
@@ -130,7 +163,8 @@ def build(lt, canvas_h=None, orient="portrait"):
     box_w = max(w1, w2) + 2 * padx
     # Single-line height = the visible top band of the two-line layout (pady above,
     # half the line gap below) — the SAME visible band the Premiere template shows
-    # for place-only, so both surfaces render the element identically. The pin then
+    # for place-only, so both surfaces render the element identically. The text is
+    # centred in that band by cap height (svg()), not by these paddings. The pin then
     # scales from box_h, so place-only gets a proportionally smaller pin that spans
     # the single line with the usual 5% overlap.
     box_h = (2 * pady + s1 + gap + s2) if two else (pady + s1 + round(gap / 2))
@@ -188,9 +222,9 @@ def svg(g, pin_s, l1r, l2r):
     sy = g["split_y"]
     band1_h, band2_h = sy - by, (by + bh) - sy
     fam, bg, tc = _F["family"], _C["rect_bg"], _C["text"]
-    # each line centred vertically in its own band-worth of space
-    y1 = by + g["pady"] + g["s1"] / 2
-    y2 = by + g["pady"] + g["s1"] + g["gap"] + g["s2"] / 2
+    # each line optically centred in ITS OWN band (cap height, see _baseline)
+    y1 = _baseline(g["place"], _F["line1_weight"], g["s1"], by, band1_h)
+    y2 = _baseline(g["date"], _F["line2_weight"], g["s2"], sy, band2_h)
     # RTL: bands hug the RIGHT of the element (the pin takes the left slot in the
     # PNG, which the compositor then anchors to the frame's right margin), and the
     # text right-aligns inside them.
@@ -202,10 +236,10 @@ def svg(g, pin_s, l1r, l2r):
         tx = bx + g["padx"]
         anchor = "start"
     t1 = (f'<text x="{tx:.1f}" y="{y1:.1f}" font-family="{fam}" font-weight="{_F["line1_weight"]}" '
-          f'font-size="{g["s1"]}" fill="{tc}" text-anchor="{anchor}" dominant-baseline="central" '
+          f'font-size="{g["s1"]}" fill="{tc}" text-anchor="{anchor}" '
           f'letter-spacing="{_G["letter_spacing"]}">{esc(g["place"])}</text>') if g["place"] else ""
     t2 = (f'<text x="{tx:.1f}" y="{y2:.1f}" font-family="{fam}" font-weight="{_F["line2_weight"]}" '
-          f'font-size="{g["s2"]}" fill="{tc}" text-anchor="{anchor}" dominant-baseline="central">'
+          f'font-size="{g["s2"]}" fill="{tc}" text-anchor="{anchor}">'
           f'{esc(g["date"])}</text>') if g["date"] else ""
     band1 = (f'<g clip-path="url(#p1)"><rect x="{bx}" y="{by}" width="{bw}" height="{band1_h}" fill="{bg}"/>{t1}</g>')
     band2 = (f'<g clip-path="url(#p2)"><rect x="{bx}" y="{sy}" width="{bw}" height="{band2_h}" fill="{bg}"/>{t2}</g>')
@@ -233,10 +267,11 @@ def render_seq(g, fps, outdir):
     return n
 
 
-def render(place, date, canvas_h, fps, hold, outdir, icon=True, color="red", orient="portrait", rtl=None):
+def render(place, date, canvas_h, fps, hold, outdir, icon=True, color="red", orient="portrait", rtl=None,
+           canvas_w=None):
     """finish.py-compatible API: returns {dir, frames, W, H, total}."""
     g = build({"place": place, "date": date, "icon": icon, "color": color, "hold": hold,
-               "rtl": rtl}, canvas_h=canvas_h, orient=orient)
+               "rtl": rtl}, canvas_h=canvas_h, orient=orient, canvas_w=canvas_w)
     n = render_seq(g, fps, outdir)
     return {"dir": outdir, "frames": n, "W": g["W"], "H": g["H"], "total": total(hold),
             "pad": g["pad"]}         # compositor shifts the overlay up-left by this to undo the headroom
@@ -293,6 +328,7 @@ def main():
     ap.add_argument("--place", required=True)
     ap.add_argument("--date", default="")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--canvas-w", type=int, default=1080)
     ap.add_argument("--canvas-h", type=int, default=1920)
     ap.add_argument("--orient", choices=["portrait", "square", "landscape"], default="portrait")
     ap.add_argument("--fps", type=int, default=30)
@@ -301,7 +337,7 @@ def main():
     ap.add_argument("--color", choices=["red", "blue"], default="red")
     args = ap.parse_args()
     r = render(args.place, args.date, args.canvas_h, args.fps, args.hold, args.out,
-               icon=not args.no_icon, color=args.color, orient=args.orient)
+               icon=not args.no_icon, color=args.color, orient=args.orient, canvas_w=args.canvas_w)
     print(f"frames -> {r['dir']} ({r['frames']} frames, {r['W']}x{r['H']}, total {r['total']:.2f}s)")
 
 
