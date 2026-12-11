@@ -1,7 +1,7 @@
 /* OCHA Branding — panel logic (runs in CEP's Chromium; modern JS is fine here.
    All Premiere work happens in jsx/host.jsx via evalScript). */
 
-const PANEL_VERSION = "2026.0.55";           // keep in sync with CSXS/manifest.xml
+const PANEL_VERSION = "2026.0.56";           // keep in sync with CSXS/manifest.xml
 
 const $ = (id) => document.getElementById(id);
 // Version strings land in the banner via innerHTML — escape them. Everything here
@@ -873,17 +873,19 @@ function setCta(run, text) {
 const TOOLS = {
   reel: {
     title: "Turn into a reel",
-    explain: "<ul><li>Turns a <strong>square</strong> or <strong>landscape</strong> sequence into a <strong>9:16 reel</strong>.</li>"
-      + "<li><strong>Square</strong> keeps the whole picture, with a blurred copy filling top and bottom. "
-      + "<strong>Landscape</strong> is cropped to the middle — no bars — and any clip can be reframed after.</li>"
-      + "<li>Works on a <strong>copy</strong> — your original sequence is untouched.</li></ul>",
+    // ONE line. The status line below already says what happens to THIS sequence
+    // (cropped or blurred fill), so the per-shape bullets only repeated it. Shown in
+    // convert mode only: reelShowMode() hides it once the sequence is a reel.
+    explain: "Makes a <strong>9:16 reel</strong> from this sequence, on a copy. Your original stays as it is.",
     info: "ochaReelInfo()",
     action: () => {
       const drop = ($("reel-drop-grad") || {}).checked ? "1" : "0";
       return jsx(`ochaToReel(${lit(EXT_ROOT)},${lit(drop)},${lit("1")})`).then((r) => r || "");
     },
-    cta: (n) => (n > 0 ? "Create reel" : "Already a reel"),
-    countGated: true,          // host sends 0 when the sequence IS a reel -> CTA greys out
+    // On a reel the button is HIDDEN, not greyed: a disabled "Already a reel"
+    // next to Done was a second button that did nothing (loadInfo, reel branch).
+    cta: () => "Create reel",
+    countGated: true,
     working: "Building the reel…",
     reel: true,                                     // shows the reframing block
     // The host returns a clean headline plus a diagnostic trail. Show the
@@ -893,7 +895,7 @@ const TOOLS = {
       const s = String(r).replace(/^OK\|/, "");
       const hit = s.match(/Reel '([^']+)' (\d+x\d+)/);
       let msg = hit
-        ? `Reel <strong>${esc(hit[1])}</strong> created at ${esc(hit[2])} — your original sequence is untouched.`
+        ? `Reel created: <strong>${esc(hit[1])}</strong>.`
         : esc(s);
       const moved = s.match(/replaced=(\d+)/);
       if (moved && +moved[1] > 0) {
@@ -917,7 +919,8 @@ const TOOLS = {
         msg += " <em>Premiere wouldn't let the script remove the copied caption track — if you see the subtitles twice, delete the caption track on the reel (the nested square already carries them).</em>";
       }
       if (/ERR|FAILED|missing/.test(s)) msg += ` <em>${esc(s)}</em>`;
-      msg += " <strong>Clip out of frame?</strong> Razor it in the timeline, click it, then use the Framing slider above.";
+      // No "how to reframe" sentence here: the dialog switches to framing mode and
+      // its own instruction line says it. It used to be said three times at once.
       return msg;
     },
   },
@@ -998,8 +1001,9 @@ const TOOLS = {
     // Short on purpose: the controls are self-explanatory and the modal has to fit
     // a narrow docked panel. The long version lived here and squeezed the sliders
     // off screen (Javi, 2026-07-31).
-    explain: "<ul><li>Pick a look, or nudge the sliders \u2014 changes apply as you go.</li>"
-      + "<li>Same numbers as the QuickVid web app, applied as a <strong>Lumetri Color</strong> effect you can take further there.</li></ul>",
+    // ONE line (Javi, 2026-12-11: "nobody is going to read all that"). How to
+    // use the sliders is visible; what is not visible is where the change lives.
+    explain: "Changes apply as you go, as a <strong>Lumetri Color</strong> effect you can refine in Premiere.",
     colour: true,
     info: "ochaColorStatus()",
     // Everything here applies itself: sliders live, sequence fix from its own
@@ -1189,7 +1193,8 @@ function openTool(key) {
   curTool = key;
   editTarget = null;                 // a leftover edit state would hijack Run
   $("modal-title").textContent = cfg.title;
-  $("modal-desc").innerHTML = cfg.explain;          // static explanation — always shown
+  $("modal-desc").innerHTML = cfg.explain;          // static explanation
+  $("modal-desc").hidden = false;                   // the reel hides it in framing mode
   // per-tool settings: "all" = position + fade, "fade" = fade only (position fixed)
   $("modal-list").hidden = !cfg.list;              // tick-list tools fill this in loadInfo
   $("modal-settings").hidden = !cfg.settings;
@@ -1221,6 +1226,8 @@ function openTool(key) {
   $("modal-result").hidden = true;
   const run = $("modal-run");
   run.hidden = !!cfg.noRun;                         // button-only tools (Align) have no Run
+  // Nothing to cancel in a tool whose changes apply live: its only button is a way out.
+  $("modal-cancel").textContent = cfg.noRun ? "Close" : "Cancel";
   if (!cfg.noRun) run.hidden = false;               // a `once` tool hid it last time
   setCta(run, cfg.cta(0));
   run.disabled = true;
@@ -1229,7 +1236,7 @@ function openTool(key) {
   loadInfo();
   if (cfg.editsSelection) checkEditTarget(cfg);
   if (cfg.colour) { colClip = null; syncColourSelection(true); }
-  if (cfg.reel) { reelClip = null; syncReframe(true); }
+  if (cfg.reel) { reelClip = null; reelFraming = null; syncReframe(true); }
 }
 async function loadInfo() {
   const cfg = TOOLS[curTool];
@@ -1247,6 +1254,9 @@ async function loadInfo() {
     return;
   }
   const res = await jsx(cfg.info) || "";
+  // The dialog may have moved on to another tool while Premiere answered: a late
+  // reply must not rewrite that tool's buttons and status line.
+  if (TOOLS[curTool] !== cfg) return;
   const parts = res.split("|");
   const ok = parts[0] === "OK";
   const run = $("modal-run");
@@ -1281,6 +1291,18 @@ async function loadInfo() {
     reelSourceShape = parts[3] || null;
     reelTileState(reelSourceShape === "reel");
     reelShowMode(reelSourceShape === "reel");
+    if (ok && reelSourceShape === "reel") {
+      // Framing mode: the instruction line inside the block says what to do, so
+      // the status line ("This is a reel... select a shot") would repeat it, and
+      // there is nothing left to Run.
+      if ($("modal-info")) $("modal-info").hidden = true;
+      run.hidden = true;
+      $("modal-cancel").textContent = "Done";     // the only button left: a way out
+      return;
+    }
+    run.hidden = false;
+    // back in convert mode (the sequence changed under an open dialog)
+    if ($("modal-result").hidden) $("modal-cancel").textContent = "Cancel";
   }
   modalInfo(status, !ok);
   if (!ok) { run.disabled = true; setCta(run, cfg.cta(0)); return; }
@@ -1436,17 +1458,31 @@ function setColSliders(v) {
     o.classList.toggle("is-active", o.dataset.look === "none"));
 }
 
+/* "Selected clips" with nothing selected: the sliders would act on nothing, so
+   they are replaced by one instruction line. "Whole sequence" always shows them.
+   Gates sit on plain wrappers (hidden loses to an author display rule). */
+let colHasClip = false;
+function colGate() {
+  const all = colScope() === "all";
+  const show = all || colHasClip;
+  if ($("col-pick")) $("col-pick").hidden = show;
+  if ($("col-controls")) $("col-controls").hidden = !show;
+  if ($("col-clip")) $("col-clip").hidden = all;     // names the target; moot for "all"
+  if ($("col-live")) $("col-live").hidden = !all;    // only "all" behaves differently
+}
 async function syncColourSelection(force) {
   const res = await jsx("ochaReadColour()") || "none";
   const banner = $("col-clip");
   if (res.indexOf("OK|") !== 0) {
     if (colClip !== null || force) { colClip = null; setColSliders([0, 0, 0, 0, 0, 0]); }
-    if (banner) { banner.textContent = "No clip selected"; banner.classList.remove("is-on"); }
+    if (banner) { banner.textContent = ""; banner.classList.remove("is-on"); }
+    colHasClip = false; colGate();
     return;
   }
   const p = res.split("|");
   const name = p[1];
   if (banner) { banner.textContent = name; banner.classList.add("is-on"); }
+  colHasClip = true; colGate();
   if (name === colClip && !force) return;          // same clip: leave the sliders alone
   colClip = name;
   setColSliders([p[2], p[3], p[4], p[5], p[6], p[7]].map((n) => parseInt(n, 10) || 0));
@@ -1485,9 +1521,27 @@ function setReelSliders(a, b, z) {
 }
 /* The tool has two jobs and only ever does one at a time: convert a sequence, or
    reframe the shots of one already converted. `framing` picks which half shows. */
+let reelFraming = null;                     // last mode shown; null until first read
 function reelShowMode(framing) {
+  // The selection poll can see the active sequence change under an open dialog
+  // (reel <-> not a reel). Title and block follow here; the Run button and status
+  // line belong to loadInfo(), so re-read them when the mode flips.
+  const flipped = reelFraming !== null && reelFraming !== !!framing;
+  reelFraming = !!framing;
+  if (flipped && curTool === "reel") loadInfo();
   if ($("reel-frame")) $("reel-frame").hidden = !framing;
+  // Same name as the tile, so the dialog says the job it is doing now.
+  if (curTool === "reel") {
+    $("modal-title").textContent = framing ? "Adapt clips to frame" : TOOLS.reel.title;
+    $("modal-desc").hidden = !!framing;
+  }
   if ($("reel-opts")) $("reel-opts").hidden = !!framing || reelSourceShape !== "crop";
+}
+/* Until a shot is selected the framing controls act on nothing, so they are
+   replaced by one instruction line. Gates sit on plain wrappers. */
+function reelGate(hasClip) {
+  if ($("reel-pick")) $("reel-pick").hidden = !!hasClip;
+  if ($("reel-controls")) $("reel-controls").hidden = !hasClip;
 }
 function setReelMode(mode) {
   reelMode = mode === "pan" ? "pan" : "hold";
@@ -1509,15 +1563,14 @@ async function syncReframe(force) {
     // options instead of framing controls for a reel that does not exist yet.
     reelShowMode(res.indexOf("notreel") !== 0);
     if (reelClip !== null || force) { reelClip = null; setReelSliders(0, 0); setReelMode("hold"); }
-    // Terse on purpose: .col-clip is a single nowrap line with an ellipsis, so a
-    // sentence here would be cut off mid-word. The instruction lives in #reel-help
-    // right below, which wraps.
-    say(res.indexOf("notreel") === 0 ? "Create the reel first" : "No clip selected", false);
+    reelGate(false);                     // instruction line instead of dead controls
+    say("", false);
     return;
   }
   const p = res.split("|");
   const name = p[1], id = p[6] || name;
   reelShowMode(true);
+  reelGate(true);
   say(name, true);
   // Keyed on START TICKS (p[6]), not the name: razoring a shot - which is the
   // workflow this tool tells you to use - gives every piece the same clip.name,
@@ -1640,11 +1693,7 @@ document.querySelectorAll("#col-look .seg__opt").forEach((b) => {
 document.querySelectorAll("#col-scope .seg__opt").forEach((b) => {
   b.addEventListener("click", () => {
     document.querySelectorAll("#col-scope .seg__opt").forEach((o) => o.classList.toggle("is-active", o === b));
-    const all = colScope() === "all";
-    if ($("col-live")) $("col-live").textContent = all
-      ? "Applies to every clip when you let go of a slider."
-      : "Changes apply as you drag.";
-    if ($("col-clip")) $("col-clip").hidden = all;   // irrelevant when targeting all
+    colGate();
   });
 });
 COL_IDS.forEach((id) => {

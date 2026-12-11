@@ -1,7 +1,7 @@
 {
-  "version": "2026.0.55",
-  "date": "2026-11-11",
-  "notes": "The ending logo can now go top right instead of centred, for when it would land on a face (new Top right switch on the ending). On 16:9 and square, the lower third and caption guides sit lower so they clear the speaker's chin. All 28 templates rebuilt.",
+  "version": "2026.0.56",
+  "date": "2026-12-11",
+  "notes": "The location strip is smaller (place 38 px, date 27 px on every format) and its text is centred properly, with or without a date. Turn into a reel and Colour are simpler: one line of explanation, and the sliders appear once you click a clip. Colour now loads the selected clip's own values. All 28 templates rebuilt.",
   "downloadUrl": "https://github.com/UN-OCHA/quickvid_BDU/tree/main/premiere/cep",
-  "packageUrl": "https://raw.githubusercontent.com/UN-OCHA/quickvid_BDU/main/distribution/ocha_quickvid_plugin_download/ocha_quickvid_plugin.zxp?v=2026.0.55"
+  "packageUrl": "https://raw.githubusercontent.com/UN-OCHA/quickvid_BDU/main/distribution/ocha_quickvid_plugin_download/ocha_quickvid_plugin.zxp?v=2026.0.56"
 }

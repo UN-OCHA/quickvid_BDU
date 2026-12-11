@@ -31,6 +31,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 sys.path.insert(0, os.path.join(ROOT, "engine"))
 from svgpng import svg2png  # noqa: E402  (cairosvg, or portable resvg)
+from pin_locator import cap_ratio  # noqa: E402  (same centring number as the engine)
 
 ASSETS = os.path.join(HERE, "assets")
 GEN_JSX = os.path.join(HERE, "build_ocha_mogrts.jsx")
@@ -203,7 +204,11 @@ def main():
     pin = json.load(open(os.path.join(ROOT, "browser", "brand-pin.json"), encoding="utf-8"))
     data = {
         "lt": {k: lt[k] for k in ("timing", "geometry", "colors", "fonts", "uppercase_name")},
-        "pin": {k: pin[k] for k in ("timing", "geometry", "colors", "fonts")},
+        "pin": dict({k: pin[k] for k in ("timing", "geometry", "colors", "fonts")},
+                    # cap height / font size per line: the template centres text by
+                    # it, exactly as engine/pin_locator.py does (one shared function)
+                    cap_ratio={"line1": round(cap_ratio(pin["fonts"]["line1_weight"]), 4),
+                               "line2": round(cap_ratio(pin["fonts"]["line2_weight"]), 4)}),
         "safe": {  # mirrors engine/finish.py profile(); 4:5 uses the portrait bucket
             "landscape": {"top": .06, "bottom": .09, "left": .045, "right": .06},
             "portrait": {"top": .11, "bottom": .20, "left": .06, "right": .06},

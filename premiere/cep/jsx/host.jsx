@@ -2253,6 +2253,26 @@ function ochaApplyColour(b, c, s, w, sh, hi, scope) {
    "OK|<name>|b|c|s|w|sh|hi" or "none" (nothing selected / no Lumetri on it). The
    clip NAME travels back so the panel can tell "same clip, mid-drag" from "a
    different clip, repopulate". */
+/* The first selected VIDEO item, OCHA graphic or footage alike: the same rule
+   ochaApplyColour uses to pick its targets, so the panel names and loads the clip
+   the sliders will actually change. ochaReadColour called this for months while
+   it did not exist: the ReferenceError was swallowed by its catch, so the panel
+   always read "No clip selected" and never loaded a clip's values (2026-12-11). */
+function ochaSelectedClipAny() {
+  var seq = app.project.activeSequence;
+  if (!seq) return null;
+  var sel = null;
+  try { sel = seq.getSelection(); } catch (e) { return null; }
+  if (!sel) return null;
+  var n = 0; try { n = sel.length; } catch (e1) { n = 0; }
+  for (var i = 0; i < n; i++) {
+    var mt = ""; try { mt = String(sel[i].mediaType); } catch (e2) {}
+    if (mt && mt.toLowerCase().indexOf("audio") >= 0) continue;
+    return sel[i];
+  }
+  return null;
+}
+
 function ochaReadColour() {
   try {
     var clip = ochaSelectedClipAny();

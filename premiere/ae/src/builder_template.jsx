@@ -575,7 +575,8 @@ function buildLT(fmt) {
 function buildPin(fmt) {
   var W = fmt.w, H = fmt.h, safe = DATA.safe[fmt.orient];
   var G = PIN.geometry, T = PIN.timing, C = PIN.colors;
-  var S1 = Math.max(16, Math.round(H * G.line1_ratio[fmt.orient]));
+  // Size tracks the canvas SHORT side, like the lower third. Matches engine/pin_locator.py.
+  var S1 = Math.max(16, Math.round(Math.min(W, H) * G.line1_short_ratio));
   var S2 = Math.max(12, Math.round(S1 * G.line2_scale));
   var PADX = Math.round(S1 * G.pad_x), PADY = Math.round(S1 * G.pad_y);
   var GAP = Math.round(S1 * G.line_gap), PINGAP = Math.round(S1 * G.pin_gap);
@@ -625,22 +626,28 @@ function buildPin(fmt) {
   var b1 = band("Pin line 1", 0, SPLIT, "Pin place");
   var b2 = band("Pin line 2", SPLIT, BOXH - SPLIT, "Pin date", "Pin place");   // date needs a place
 
-  function pinText(name, defTxt, font, size, bc, trackPx) {   // bc = band centre (rel. to by)
+  function pinText(name, defTxt, font, size, bc, trackPx, capRatio) {   // bc = band centre (rel. to by)
     var t = comp.layers.addText(defTxt);
     t.name = name;
     setText(t, defTxt, font, size, hex2rgb(C.text), trackPx);
-    // centre the MEASURED glyph box in the BAND (bc = band centre relative to by).
-    // Targeting the typographic slot instead left place 7px low / date 7px high
-    // (the slot sits ~7px off the band centre); band-centre is what reads centred.
+    // Centre the CAPITAL height in the band (bc = band centre relative to by): a
+    // point-text layer sits on its baseline, so the baseline goes half a cap
+    // height below the band centre. Same rule and same number as the engine
+    // (pin_locator.py cap_ratio, baked by make_assets.py). Centring the measured
+    // glyph box instead let descenders (y, g, comma) push the line up.
+    var capHalf = Math.round(size * capRatio * 50) / 100;
     t.transform.position.expression = boxXExpr + boxYExpr +
       "var r = thisLayer.sourceRectAtTime(time, false);\n" +
-      "[bx + " + PADX + " - r.left, by + " + bc + " - r.top - r.height/2];";
+      // Arabic has no capitals: centre its real ink instead, as _baseline() does
+      // in the engine. (Escapes, not letters: this file must stay ASCII.)
+      "var ar = /[\\u0600-\\u06FF\\u0750-\\u077F\\uFB50-\\uFDFF\\uFE70-\\uFEFF]/.test(text.sourceText);\n" +
+      "[bx + " + PADX + " - r.left, by + " + bc + " + (ar ? -r.top - r.height/2 : " + capHalf + ")];";
     return t;
   }
   var place = pinText("Pin place", "City, Country", PIN.fonts.family + "-ExtraBold",
-                      S1, SPLIT / 2, G.letter_spacing);                 // ink-centre in band 1
+                      S1, SPLIT / 2, G.letter_spacing, PIN.cap_ratio.line1);   // cap-centre in band 1
   var date = pinText("Pin date", "Month 2026", PIN.fonts.family + "-Medium",
-                     S2, SPLIT + (BOXH - SPLIT) / 2, 0);                 // ink-centre in band 2
+                     S2, SPLIT + (BOXH - SPLIT) / 2, 0, PIN.cap_ratio.line2);  // cap-centre in band 2
   date.transform.opacity.expression =
     "('' + thisComp.layer('Pin place').text.sourceText).replace(/^\\s+|\\s+$/g,'').length ? 100 : 0;";
 

@@ -2,11 +2,11 @@
 <html>
 <head>
   <meta charset="utf-8" />
-  <link rel="stylesheet" href="styles.css?v=2026.0.55" />
+  <link rel="stylesheet" href="styles.css?v=2026.0.56" />
   <!-- anonymous usage pings; a NO-OP until an endpoint is configured -->
-  <script src="js/analytics.js?v=2026.0.55"></script>
+  <script src="js/analytics.js?v=2026.0.56"></script>
   <!-- downloads + installs updates; needs --enable-nodejs (see the manifest) -->
-  <script src="js/auto-updater.js?v=2026.0.55"></script>
+  <script src="js/auto-updater.js?v=2026.0.56"></script>
 </head>
 <body>
   <div class="app">
@@ -453,12 +453,18 @@
         <!-- Which clip you are about to change. Colour edits are invisible until
              you look at the picture, so naming the target up front is the
              difference between confidence and guesswork. -->
-        <p class="col-clip" id="col-clip">No clip selected</p>
         <p class="adj-group">Apply to</p>
         <div class="seg" id="col-scope">
           <button class="seg__opt is-active" data-scope="sel" type="button">Selected clips</button>
           <button class="seg__opt" data-scope="all" type="button">Whole sequence</button>
         </div>
+        <!-- Gates on PLAIN wrappers (hidden loses to an author display rule).
+             The controls only do something once a clip is selected, so until then
+             they are replaced by the one instruction that matters (Javi, 2026-12-11:
+             a wall of sliders that do nothing, under "No clip selected"). -->
+        <div id="col-pick" hidden><p class="modal-info">Click a clip in the timeline to adjust it.</p></div>
+        <div id="col-controls">
+        <p class="col-clip" id="col-clip"></p>
 
         <p class="adj-group">Look</p>
         <div class="seg" id="col-look">
@@ -508,7 +514,8 @@
         </div>
         <div class="col-foot">
           <button class="btn btn-secondary btn--inline" id="col-reset-all" type="button">Reset all</button>
-          <p class="sec-hint" id="col-live">Changes apply as you drag.</p>
+          <p class="sec-hint" id="col-live" hidden>Applies to every clip when you let go of a slider.</p>
+        </div>
         </div>
 
         <!-- The sequence fix is a DIFFERENT KIND of change from everything above:
@@ -533,17 +540,21 @@
           <p class="sec-hint">They are sized for the old frame. Add a fresh one from the panel after.</p>
         </div>
         <div id="reel-frame" hidden>
-        <p class="col-clip" id="reel-clip">No clip selected</p>
+        <!-- Same gate as Colour: the controls act on ONE selected shot, so until a
+             shot is selected they are replaced by the instruction. Plain wrappers. -->
+        <div id="reel-pick"><p class="modal-info">Click a shot in the timeline to reframe it.</p></div>
+        <div id="reel-controls" hidden>
+        <p class="col-clip" id="reel-clip"></p>
         <p class="adj-group">Framing</p>
         <div class="seg" id="reel-mode">
-          <button class="seg__opt is-active" data-mode="hold" type="button">Hold</button>
-          <button class="seg__opt" data-mode="pan" type="button">Pan</button>
+          <button class="seg__opt is-active" data-mode="hold" type="button" title="One position for the whole shot">Hold</button>
+          <button class="seg__opt" data-mode="pan" type="button" title="Moves across the shot, from one position to another">Pan</button>
         </div>
         <div class="adj-row">
           <span class="adj-lab" id="reel-a-lab">Position</span>
           <input id="reel-a" class="adj-slider" type="range" min="-100" max="100" step="1" value="0" />
           <input id="reel-a-n" class="adj-num" type="number" min="-100" max="100" step="1" value="0" />
-          <button id="reel-a-r" class="adj-row__reset" type="button" title="Centre" aria-label="Centre"><svg viewBox="0 0 640 640" fill="currentColor" aria-hidden="true"><path d="M88 64C101.3 64 112 74.7 112 88L112 166.1L139.1 139C239.1 39 401.2 39 501.1 139C601 239 601.1 401.1 501.1 501C401.1 600.9 239 601 139.1 501C124.2 486.1 111.5 469.8 101 452.5C94.1 441.2 97.8 426.4 109.1 419.5C120.4 412.6 135.2 416.3 142.1 427.6C150.6 441.6 160.9 454.9 173.1 467C254.3 548.2 386 548.2 467.3 467C548.6 385.8 548.5 254.1 467.3 172.8C386.1 91.5 254.4 91.6 173.1 172.8L146 199.9L224.2 199.9C237.5 199.9 248.2 210.6 248.2 223.9C248.2 237.2 237.5 247.9 224.2 247.9L88 248C74.7 248 64 237.3 64 224L64 88C64 74.7 74.7 64 88 64z"/></svg></button>
+          <button id="reel-a-r" class="adj-row__reset" type="button" title="Centre. Premiere can't undo panel changes: use this to go back." aria-label="Centre"><svg viewBox="0 0 640 640" fill="currentColor" aria-hidden="true"><path d="M88 64C101.3 64 112 74.7 112 88L112 166.1L139.1 139C239.1 39 401.2 39 501.1 139C601 239 601.1 401.1 501.1 501C401.1 600.9 239 601 139.1 501C124.2 486.1 111.5 469.8 101 452.5C94.1 441.2 97.8 426.4 109.1 419.5C120.4 412.6 135.2 416.3 142.1 427.6C150.6 441.6 160.9 454.9 173.1 467C254.3 548.2 386 548.2 467.3 467C548.6 385.8 548.5 254.1 467.3 172.8C386.1 91.5 254.4 91.6 173.1 172.8L146 199.9L224.2 199.9C237.5 199.9 248.2 210.6 248.2 223.9C248.2 237.2 237.5 247.9 224.2 247.9L88 248C74.7 248 64 237.3 64 224L64 88C64 74.7 74.7 64 88 64z"/></svg></button>
         </div>
         <!-- PLAIN wrapper carries the gate: .adj-row sets display, which beats the
              `hidden` attribute, so hiding the row directly would do nothing. -->
@@ -552,17 +563,17 @@
             <span class="adj-lab">Ends at</span>
             <input id="reel-b" class="adj-slider" type="range" min="-100" max="100" step="1" value="0" />
             <input id="reel-b-n" class="adj-num" type="number" min="-100" max="100" step="1" value="0" />
-            <button id="reel-b-r" class="adj-row__reset" type="button" title="Centre" aria-label="Centre"><svg viewBox="0 0 640 640" fill="currentColor" aria-hidden="true"><path d="M88 64C101.3 64 112 74.7 112 88L112 166.1L139.1 139C239.1 39 401.2 39 501.1 139C601 239 601.1 401.1 501.1 501C401.1 600.9 239 601 139.1 501C124.2 486.1 111.5 469.8 101 452.5C94.1 441.2 97.8 426.4 109.1 419.5C120.4 412.6 135.2 416.3 142.1 427.6C150.6 441.6 160.9 454.9 173.1 467C254.3 548.2 386 548.2 467.3 467C548.6 385.8 548.5 254.1 467.3 172.8C386.1 91.5 254.4 91.6 173.1 172.8L146 199.9L224.2 199.9C237.5 199.9 248.2 210.6 248.2 223.9C248.2 237.2 237.5 247.9 224.2 247.9L88 248C74.7 248 64 237.3 64 224L64 88C64 74.7 74.7 64 88 64z"/></svg></button>
+            <button id="reel-b-r" class="adj-row__reset" type="button" title="Centre. Premiere can't undo panel changes: use this to go back." aria-label="Centre"><svg viewBox="0 0 640 640" fill="currentColor" aria-hidden="true"><path d="M88 64C101.3 64 112 74.7 112 88L112 166.1L139.1 139C239.1 39 401.2 39 501.1 139C601 239 601.1 401.1 501.1 501C401.1 600.9 239 601 139.1 501C124.2 486.1 111.5 469.8 101 452.5C94.1 441.2 97.8 426.4 109.1 419.5C120.4 412.6 135.2 416.3 142.1 427.6C150.6 441.6 160.9 454.9 173.1 467C254.3 548.2 386 548.2 467.3 467C548.6 385.8 548.5 254.1 467.3 172.8C386.1 91.5 254.4 91.6 173.1 172.8L146 199.9L224.2 199.9C237.5 199.9 248.2 210.6 248.2 223.9C248.2 237.2 237.5 247.9 224.2 247.9L88 248C74.7 248 64 237.3 64 224L64 88C64 74.7 74.7 64 88 64z"/></svg></button>
           </div>
         </div>
         <div class="adj-row">
-          <span class="adj-lab">Zoom</span>
+          <span class="adj-lab" title="100% fills the frame. Below that the picture shrinks, for an overlay or an animation.">Zoom</span>
           <input id="reel-z" class="adj-slider" type="range" min="0" max="200" step="1" value="100" />
           <input id="reel-z-n" class="adj-num" type="number" min="0" max="200" step="1" value="100" />
-          <button id="reel-z-r" class="adj-row__reset" type="button" title="Fit the frame" aria-label="Fit the frame"><svg viewBox="0 0 640 640" fill="currentColor" aria-hidden="true"><path d="M88 64C101.3 64 112 74.7 112 88L112 166.1L139.1 139C239.1 39 401.2 39 501.1 139C601 239 601.1 401.1 501.1 501C401.1 600.9 239 601 139.1 501C124.2 486.1 111.5 469.8 101 452.5C94.1 441.2 97.8 426.4 109.1 419.5C120.4 412.6 135.2 416.3 142.1 427.6C150.6 441.6 160.9 454.9 173.1 467C254.3 548.2 386 548.2 467.3 467C548.6 385.8 548.5 254.1 467.3 172.8C386.1 91.5 254.4 91.6 173.1 172.8L146 199.9L224.2 199.9C237.5 199.9 248.2 210.6 248.2 223.9C248.2 237.2 237.5 247.9 224.2 247.9L88 248C74.7 248 64 237.3 64 224L64 88C64 74.7 74.7 64 88 64z"/></svg></button>
+          <button id="reel-z-r" class="adj-row__reset" type="button" title="Fit the frame. Premiere can't undo panel changes: use this to go back." aria-label="Fit the frame"><svg viewBox="0 0 640 640" fill="currentColor" aria-hidden="true"><path d="M88 64C101.3 64 112 74.7 112 88L112 166.1L139.1 139C239.1 39 401.2 39 501.1 139C601 239 601.1 401.1 501.1 501C401.1 600.9 239 601 139.1 501C124.2 486.1 111.5 469.8 101 452.5C94.1 441.2 97.8 426.4 109.1 419.5C120.4 412.6 135.2 416.3 142.1 427.6C150.6 441.6 160.9 454.9 173.1 467C254.3 548.2 386 548.2 467.3 467C548.6 385.8 548.5 254.1 467.3 172.8C386.1 91.5 254.4 91.6 173.1 172.8L146 199.9L224.2 199.9C237.5 199.9 248.2 210.6 248.2 223.9C248.2 237.2 237.5 247.9 224.2 247.9L88 248C74.7 248 64 237.3 64 224L64 88C64 74.7 74.7 64 88 64z"/></svg></button>
         </div>
-        <p class="sec-hint" id="reel-help">Slider <b>right</b> moves the picture right. Out of frame? <b>Razor</b> that clip, click it, then drag. <b>Pan</b> moves across the clip instead of holding. <b>Zoom</b> 100% fills the frame; below that it shrinks, for a transparent overlay or an animation.</p>
-        <p class="sec-hint">Premiere does not undo changes made by a panel &mdash; use the reset buttons to go back.</p>
+        <p class="sec-hint">Framing should change within a shot? Razor it first.</p>
+        </div>
         </div>
       </div>
       <div class="modal-info" id="modal-info">…</div>
@@ -574,6 +585,6 @@
     </div>
   </div>
 
-  <script src="js/main.js?v=2026.0.55"></script>
+  <script src="js/main.js?v=2026.0.56"></script>
 </body>
 </html>
